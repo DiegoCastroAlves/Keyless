@@ -18,6 +18,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.autofill.AutofillManager
 import android.widget.BaseAdapter
 import android.widget.Button
@@ -1248,7 +1249,9 @@ class MainActivity : KeylessActivity() {
                     }
                 }
                 val copyUrl = iconButton(R.drawable.ic_copy, getString(R.string.copy)) { copy(getString(R.string.websites), href) }
-                card.add(fieldRow(urls.getJSONObject(i).optString("label").ifEmpty { Labels.field(this, "website") }, label(href, 16f), copyUrl, open))
+                val website = fieldRow(urls.getJSONObject(i).optString("label").ifEmpty { Labels.field(this, "website") }, label(href, 16f), copyUrl, open)
+                copyOnTap(website, getString(R.string.websites)) { href }
+                card.add(website)
             }
             page.add(card, top = 16)
         }
@@ -1357,13 +1360,13 @@ class MainActivity : KeylessActivity() {
                 }
                 actions.add(toggle)
             }
-            else -> {
-                value.text = secret
-                value.setTextIsSelectable(true)
-            }
+            // Not selectable: a tap on it copies it (see copyOnTap); a long
+            // press offers copying or showing it in large type.
+            else -> value.text = secret
         }
         actions.add(iconButton(R.drawable.ic_copy, getString(R.string.copy)) { copy(name, toCopy()) })
         val box = fieldRow(name, shownValue, *actions.toTypedArray())
+        copyOnTap(box, name, toCopy)
         if (kind != "totp") {
             box.setOnLongClickListener {
                 val menu = PopupMenu(this, box)
@@ -1378,6 +1381,20 @@ class MainActivity : KeylessActivity() {
             }
         }
         return box
+    }
+
+    /** A tap on a field's row copies its value, as a click does on the
+     * desktop (the copy button stays, for those who look for it). */
+    private fun copyOnTap(row: View, name: String, value: () -> String) {
+        row.background = pressable(null)
+        row.setOnClickListener { copy(name, value()) }
+        // Read out as "copy", not just "button".
+        row.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, getString(R.string.copy)))
+            }
+        }
     }
 
     /** Field labels the apps save in English ("username", "password"...), translated. */

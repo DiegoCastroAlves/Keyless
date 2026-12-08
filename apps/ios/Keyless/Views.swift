@@ -410,7 +410,7 @@ struct FieldRow: View {
                         Text(code.map { "\($0.code)  ·  \($0.remaining)s" } ?? "—").font(.system(.body, design: .monospaced))
                     }
                     Spacer()
-                    Button(Texts.t("copy")) { if let code = vault.totp(value) { copy(code.code) } }.buttonStyle(.borderless)
+                    Button(Texts.t("copy")) { copyValue() }.buttonStyle(.borderless)
                 } else {
                     Text(secret && !shown ? "••••••••••••" : value)
                         .font(secret ? .system(.body, design: .monospaced) : .body)
@@ -423,6 +423,20 @@ struct FieldRow: View {
                 }
             }
             if copied { Text(Texts.t("copied")).font(.caption2).foregroundStyle(.secondary) }
+        }
+        // A tap on the row copies it, as a click does on the desktop (the
+        // buttons keep their own taps).
+        .contentShape(Rectangle())
+        .onTapGesture { copyValue() }
+        .accessibilityAction(named: Text(Texts.t("copy"))) { copyValue() }
+    }
+
+    /// What the row copies: the value, or a code's current one.
+    private func copyValue() {
+        if kind == "totp" {
+            if let code = vault.totp(value) { copy(code.code) }
+        } else {
+            copy(value)
         }
     }
 
@@ -449,15 +463,20 @@ struct WebsiteRow: View {
                 Text(href).textSelection(.enabled)
             }
             Spacer()
-            Button(Texts.t("copy")) {
-                copySecret(href)
-                vault.touch()
-            }
-            .buttonStyle(.borderless)
+            Button(Texts.t("copy")) { copy() }.buttonStyle(.borderless)
             if let url {
                 Button(Texts.t("open")) { openURL(url) }.buttonStyle(.borderless)
             }
         }
+        // A tap on the row copies it, as on a field.
+        .contentShape(Rectangle())
+        .onTapGesture { copy() }
+        .accessibilityAction(named: Text(Texts.t("copy"))) { copy() }
+    }
+
+    private func copy() {
+        copySecret(href)
+        vault.touch()
     }
 }
 
