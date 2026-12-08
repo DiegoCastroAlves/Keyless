@@ -195,12 +195,31 @@ def fields(package):
     return [(x, y) for _, cls, (x, y), pkg in screen() if cls == "android.widget.EditText" and pkg == package]
 
 
+def field_text(package, index):
+    found = [t for t, cls, _, pkg in screen() if cls == "android.widget.EditText" and pkg == package]
+    return found[index] if index < len(found) else None
+
+
 def type_into(package, index, value):
     x, y = fields(package)[index]
     tap(x, y)
     time.sleep(0.6)
-    adb("shell", "input", "text", value)
-    time.sleep(0.4)
+    # A slow emulator can drop the last keys ("new@example.test" came out
+    # as "new@example"): typed again while the field shows less than that
+    # (the start of it, or fewer dots in a password field). A field that
+    # shows it otherwise (reformatted) is left as it is.
+    typed = value.replace("%s", " ")
+    shown = ""
+    for attempt in range(3):
+        if attempt:
+            tap(x, y)
+            adb("shell", "input", "keyevent", "KEYCODE_MOVE_END", *["KEYCODE_DEL"] * (len(shown) + 2))
+            time.sleep(0.4)
+        adb("shell", "input", "text", value)
+        time.sleep(0.4)
+        shown = field_text(package, index)
+        if shown is None or len(shown) >= len(typed) or not (typed.startswith(shown) or set(shown) == {"•"}):
+            break
     # On a small screen the keyboard covers the next fields.
     hide_keyboard()
 
