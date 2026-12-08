@@ -204,18 +204,22 @@ def type_into(package, index, value):
     x, y = fields(package)[index]
     tap(x, y)
     time.sleep(0.6)
-    # A slow emulator can drop the last keys ("new@example.test" came out
-    # as "new@example"): typed again while the field shows less than that
-    # (the start of it, or fewer dots in a password field). A field that
-    # shows it otherwise (reformatted) is left as it is.
+    # Keys typed while autofill's list opens or closes under the field can
+    # be lost ("new@example.test" came out as "new@example", and as "n"):
+    # typed a key at a time, and again while the field shows less (the
+    # start of it, or fewer dots in a password field). A field that shows
+    # it otherwise (reformatted) is left as it is.
     typed = value.replace("%s", " ")
     shown = ""
     for attempt in range(3):
         if attempt:
+            print(f"type_into: field {index} showed {len(shown)} of {len(typed)} characters, typing again", flush=True)
             tap(x, y)
             adb("shell", "input", "keyevent", "KEYCODE_MOVE_END", *["KEYCODE_DEL"] * (len(shown) + 2))
-            time.sleep(0.4)
-        adb("shell", "input", "text", value)
+            time.sleep(1)
+        for key in re.findall(r"%s|.", value):
+            adb("shell", "input", "text", key)
+            time.sleep(0.15)
         time.sleep(0.4)
         shown = field_text(package, index)
         if shown is None or len(shown) >= len(typed) or not (typed.startswith(shown) or set(shown) == {"•"}):
