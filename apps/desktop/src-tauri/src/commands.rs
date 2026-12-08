@@ -1109,6 +1109,12 @@ pub async fn move_items(app: AppHandle, state: State<'_, AppState>, item_ids: Ve
 }
 
 #[tauri::command]
+pub async fn tag_to_vault(app: AppHandle, state: State<'_, AppState>, tag: String, vault_id: String, untag: bool) -> AppResult<items::TagMoved> {
+    state.touch();
+    items::tag_to_vault(&app, &tag, &vault_id, untag).await
+}
+
+#[tauri::command]
 pub async fn move_vault_items(app: AppHandle, state: State<'_, AppState>, from_vault: String, to_vault: String, delete_source: bool) -> AppResult<usize> {
     state.touch();
     items::move_vault_items(&app, &from_vault, &to_vault, delete_source).await

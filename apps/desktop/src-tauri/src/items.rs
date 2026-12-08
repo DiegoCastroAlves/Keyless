@@ -1173,6 +1173,12 @@ pub async fn delete_items_permanently(app: &AppHandle, item_ids: &[String]) -> A
 /// The copy is written first: an interruption leaves a duplicate, never a
 /// lost item. Returns how many items moved.
 pub async fn move_items(app: &AppHandle, item_ids: &[String], to_vault: &str) -> AppResult<usize> {
+    move_items_with(app, item_ids, to_vault, |_| {}).await
+}
+
+/// Moves items as `move_items` does, changing their overview on the way
+/// (written once, in the destination).
+async fn move_items_with(app: &AppHandle, item_ids: &[String], to_vault: &str, change: impl Fn(&mut ItemOverview)) -> AppResult<usize> {
     let state = app.state::<AppState>();
     // Their attachments are copied to the destination first.
     let mut old_files = Vec::new();
@@ -1198,6 +1204,7 @@ pub async fn move_items(app: &AppHandle, item_ids: &[String], to_vault: &str) ->
                 return Err(AppError::Invalid(Msg::new("vault_read_only")));
             }
             let mut overview = session.items.get(id).ok_or(AppError::NotFound)?.overview.clone();
+            change(&mut overview);
             // Checks the item's integrity before copying it.
             let (_, mut details) = load_details(&state, session, id)?;
             let new_id = uuid::Uuid::new_v4().to_string();
@@ -1215,6 +1222,79 @@ pub async fn move_items(app: &AppHandle, item_ids: &[String], to_vault: &str) ->
     crate::attachments::forget(app, old_files);
     sync::spawn_sync(app);
     Ok(moved)
+}
+
+/// Whether an item's tag is `tag` or one under it ("Work/Clients" under
+/// "Work").
+fn under_tag(item_tag: &str, tag: &str) -> bool {
+    item_tag.strip_prefix(tag).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// An item's tags without `tag`: "Work" goes, "Work/Clients" becomes
+/// "Clients" (the vault takes the first part's place).
+fn without_tag(tags: &[String], tag: &str) -> Vec<String> {
+    let mut left: Vec<String> = Vec::new();
+    for item_tag in tags {
+        let kept = if under_tag(item_tag, tag) { item_tag[tag.len()..].trim_start_matches('/').to_string() } else { item_tag.clone() };
+        if !kept.is_empty() && !left.contains(&kept) {
+            left.push(kept);
+        }
+    }
+    left
+}
+
+/// What turning a tag into a vault did.
+#[derive(Debug, Serialize)]
+pub struct TagMoved {
+    /// Items with the tag now in the vault (moved, or there already).
+    pub moved: usize,
+    /// Items with the tag left where they are: their vault is read-only.
+    pub skipped: usize,
+}
+
+/// Turns a tag into a vault: the items that have it, or a tag under it, go
+/// to `to_vault` (archived ones too, not those in Recently Deleted), and,
+/// if `untag`, lose it on the way. Items in read-only vaults stay.
+pub async fn tag_to_vault(app: &AppHandle, tag: &str, to_vault: &str, untag: bool) -> AppResult<TagMoved> {
+    let tag = tag.trim();
+    if tag.is_empty() || tag.contains('/') {
+        return Err(AppError::Invalid(Msg::new("invalid_request")));
+    }
+    let state = app.state::<AppState>();
+    let (moving, staying, skipped) = {
+        let mut guard = state.session.lock().await;
+        let session = unlocked(&mut guard)?;
+        if !session.vault(to_vault)?.can_write() {
+            return Err(AppError::Invalid(Msg::new("vault_read_only")));
+        }
+        let (mut moving, mut staying, mut skipped) = (Vec::new(), Vec::new(), 0);
+        for (id, item) in &session.items {
+            if item.overview.trashed_at.is_some() || !item.overview.tags.iter().any(|t| under_tag(t, tag)) {
+                continue;
+            }
+            if !session.vault(&item.vault_id).is_ok_and(|v| v.can_write()) {
+                skipped += 1;
+            } else if item.vault_id == to_vault {
+                staying.push(id.clone());
+            } else {
+                moving.push(id.clone());
+            }
+        }
+        (moving, staying, skipped)
+    };
+    let untagged = |o: &mut ItemOverview| {
+        if untag {
+            o.tags = without_tag(&o.tags, tag);
+        }
+    };
+    let mut moved = move_items_with(app, &moving, to_vault, untagged).await?;
+    for id in &staying {
+        if untag {
+            update_overview(app, id, untagged).await?;
+        }
+        moved += 1;
+    }
+    Ok(TagMoved { moved, skipped })
 }
 
 /// Moves every item of a vault to another one and, if asked, deletes the
@@ -1357,6 +1437,20 @@ mod tests {
             extra: Default::default(),
         });
         assert_eq!(compute_subtitle(Category::Login, &login), "me");
+    }
+
+    #[test]
+    fn tags_taken_off() {
+        let tags = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        assert!(under_tag("Work", "Work"));
+        assert!(under_tag("Work/Clients", "Work"));
+        assert!(!under_tag("Workout", "Work"));
+        assert!(!under_tag("work", "Work"));
+        assert_eq!(without_tag(&tags(&["Work", "Bank"]), "Work"), tags(&["Bank"]));
+        assert_eq!(without_tag(&tags(&["Work/Clients", "Workout"]), "Work"), tags(&["Clients", "Workout"]));
+        // "Work/Bank" becomes the "Bank" the item already has.
+        assert_eq!(without_tag(&tags(&["Bank", "Work/Bank"]), "Work"), tags(&["Bank"]));
+        assert_eq!(without_tag(&tags(&["Work/"]), "Work"), Vec::<String>::new());
     }
 
     #[test]

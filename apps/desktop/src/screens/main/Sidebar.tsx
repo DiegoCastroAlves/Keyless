@@ -21,6 +21,7 @@ import {
   Trash,
   TriangleAlert,
   Upload,
+  Vault as VaultIcon,
   WandSparkles,
 } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
@@ -34,7 +35,7 @@ import { relativeTime } from "../../lib/format";
 import { useApp, type View } from "../../lib/store";
 import { toast } from "../../lib/toast";
 import { VaultGlyph } from "../../lib/vaultLook";
-import { MoveVaultDialog } from "./MoveDialog";
+import { MoveVaultDialog, TagVaultDialog } from "./MoveDialog";
 import { SharesDialog } from "./SharesDialog";
 import { UpdateDialog, useUpdateAction } from "./UpdateDialog";
 
@@ -123,6 +124,7 @@ export function Sidebar({
   const [deleting, setDeleting] = useState<Vault | null>(null);
   const [sharesOpen, setSharesOpen] = useState(false);
   const [moving, setMoving] = useState<Vault | null>(null);
+  const [tagging, setTagging] = useState<string | null>(null);
   const { t } = useTranslation();
 
   const active = useMemo(() => items.filter((i) => i.trashedAt === null && !i.archived), [items]);
@@ -296,7 +298,27 @@ export function Sidebar({
               {[...counts.byTag.entries()]
                 .sort((a, b) => a[0].localeCompare(b[0]))
                 .map(([tag, count]) => (
-                  <NavItem key={tag} icon={<Tag className="size-4" />} label={tag} count={count} view={{ kind: "tag", tag }} />
+                  <NavItem
+                    key={tag}
+                    icon={<Tag className="size-4" />}
+                    label={tag}
+                    count={count}
+                    view={{ kind: "tag", tag }}
+                    actions={
+                      <Menu>
+                        <MenuTrigger asChild>
+                          <button className="flex size-6 items-center justify-center rounded text-muted hover:bg-panel hover:text-fg" aria-label={t("move.tagOptions")}>
+                            <Ellipsis className="size-4" />
+                          </button>
+                        </MenuTrigger>
+                        <MenuContent>
+                          <MenuItem icon={<VaultIcon className="size-4" />} onSelect={() => setTagging(tag)}>
+                            {t("move.tagAction")}
+                          </MenuItem>
+                        </MenuContent>
+                      </Menu>
+                    }
+                  />
                 ))}
             </div>
           </>
@@ -320,6 +342,7 @@ export function Sidebar({
       </div>
 
       <MoveVaultDialog vault={moving} onOpenChange={(open) => !open && setMoving(null)} />
+      <TagVaultDialog tag={tagging} onOpenChange={(open) => !open && setTagging(null)} />
       <SharesDialog open={sharesOpen} onOpenChange={setSharesOpen} />
 
       <Dialog

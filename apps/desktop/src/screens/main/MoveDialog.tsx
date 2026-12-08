@@ -1,8 +1,8 @@
 import { LockKeyhole } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-import { Button, Combobox, Dialog, ErrorText, Label } from "../../components/ui";
+import { Button, Combobox, Dialog, ErrorText, Input, Label } from "../../components/ui";
 import { api, errorMessage, type Vault } from "../../lib/api";
 import { useApp } from "../../lib/store";
 import { toast } from "../../lib/toast";
@@ -160,6 +160,90 @@ export function MoveVaultDialog({ vault, onOpenChange }: { vault: Vault | null; 
           </Button>
         </div>
       </div>
+    </Dialog>
+  );
+}
+
+/** Turns a tag into a vault: a new vault named after it (or the vault that
+ * already has that name), its items moved there and, if chosen, the tag
+ * taken off them. For tags that stood for vaults, as an import from a file
+ * without vaults (a CSV) leaves them. */
+export function TagVaultDialog({ tag, onOpenChange }: { tag: string | null; onOpenChange: (open: boolean) => void }) {
+  const { t } = useTranslation();
+  const vaults = useApp((s) => s.vaults);
+  const items = useApp((s) => s.items);
+  const [name, setName] = useState("");
+  const [untag, setUntag] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (tag !== null) {
+      setName(tag);
+      setUntag(true);
+      setError(null);
+    }
+  }, [tag]);
+
+  // As the app picks them (see tag_to_vault): the tag or one under it, not
+  // in Recently Deleted.
+  const under = (itemTag: string) => tag !== null && (itemTag === tag || itemTag.startsWith(`${tag}/`));
+  const tagged = items.filter((i) => i.trashedAt === null && i.tags.some(under));
+  const writable = new Set(vaults.filter((v) => v.canWrite && !v.orphaned).map((v) => v.id));
+  const movable = tagged.filter((i) => writable.has(i.vaultId)).length;
+  const nested = tag === null ? undefined : tagged.flatMap((i) => i.tags).find((x) => x.startsWith(`${tag}/`));
+  const wanted = name.trim();
+  const existing = vaults.find((v) => writable.has(v.id) && v.name.trim().toLocaleLowerCase() === wanted.toLocaleLowerCase());
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (tag === null || !wanted) return;
+    setBusy(true);
+    setError(null);
+    try {
+      // Tried again after a failed move: the vault made the first time has
+      // the name, and is used.
+      const vaultId = existing?.id ?? (await api.createVault({ name: wanted, description: "", icon: "", color: "" }));
+      const { moved } = await api.tagToVault(tag, vaultId, untag);
+      toast.success(t("move.movedItems", { count: moved, vault: existing?.name ?? wanted }));
+      const store = useApp.getState();
+      store.setView({ kind: "vault", id: vaultId });
+      await store.loadData();
+      onOpenChange(false);
+    } catch (err) {
+      setError(errorMessage(err));
+      await useApp.getState().loadData();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={tag !== null} onOpenChange={onOpenChange} title={t("move.tagTitle", { tag: tag ?? "" })} description={t("move.tagBody", { count: movable })}>
+      <form onSubmit={submit} className="space-y-4">
+        <div>
+          <Label htmlFor="tag-vault-name">{t("move.tagVaultName")}</Label>
+          <Input id="tag-vault-name" autoFocus value={name} onChange={(e) => setName(e.target.value)} maxLength={100} />
+          {existing && <p className="mt-1.5 text-xs text-muted">{t("move.tagExisting")}</p>}
+        </div>
+        <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line bg-panel-2 p-3 text-[13px] leading-relaxed">
+          <input type="checkbox" checked={untag} onChange={(e) => setUntag(e.target.checked)} className="mt-0.5 size-4 accent-[var(--accent)]" />
+          <span>
+            {t("move.untag", { tag: tag ?? "" })}
+            <span className="block text-xs text-muted">{nested ? t("move.untagNestedHint", { example: nested }) : t("move.untagHint")}</span>
+          </span>
+        </label>
+        {tagged.length > movable && <p className="text-xs text-muted">{t("move.tagReadOnly", { count: tagged.length - movable })}</p>}
+        <ErrorText>{error}</ErrorText>
+        <div className="flex justify-end gap-2">
+          <Button type="button" onClick={() => onOpenChange(false)}>
+            {t("common.cancel")}
+          </Button>
+          <Button type="submit" variant="primary" loading={busy} disabled={!wanted || movable === 0}>
+            {existing ? t("move.move") : t("move.tagCreate")}
+          </Button>
+        </div>
+      </form>
     </Dialog>
   );
 }

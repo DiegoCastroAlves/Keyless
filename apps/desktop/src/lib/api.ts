@@ -885,6 +885,9 @@ export const api = {
   deletedVaults: () => invoke<DeletedVault[]>("deleted_vaults"),
   restoreVault: (vaultId: string) => invoke<void>("restore_vault", { vaultId }),
   moveItems: (itemIds: string[], vaultId: string) => invoke<number>("move_items", { itemIds, vaultId }),
+  /** Moves the items with a tag (or a tag under it) to a vault and, if
+   * `untag`, takes the tag off them. */
+  tagToVault: (tag: string, vaultId: string, untag: boolean) => invoke<{ moved: number; skipped: number }>("tag_to_vault", { tag, vaultId, untag }),
   moveVaultItems: (fromVault: string, toVault: string, deleteSource: boolean) =>
     invoke<number>("move_vault_items", { fromVault, toVault, deleteSource }),
 

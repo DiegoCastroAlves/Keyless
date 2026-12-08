@@ -473,6 +473,7 @@ pub fn run() {
             commands::configure_tray,
             commands::move_items,
             commands::move_vault_items,
+            commands::tag_to_vault,
             commands::show_quick_access,
             commands::hide_quick_access,
             commands::quick_access_ready,
