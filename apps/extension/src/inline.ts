@@ -7,7 +7,8 @@
 // This is an extension page, isolated from the web page: the page can
 // neither read it nor script it. It only works with the token its content
 // script registered with the background, which it receives by postMessage
-// (addressed to the extension origin, so the page never sees it).
+// (addressed to the extension origin, so the page never sees it), along with
+// a channel of their own for every message after that.
 //
 // The page can still draw over it or make it see-through, to get a click on
 // it the user did not mean (clickjacking). So clicks only count when the
@@ -39,8 +40,11 @@ type Reply<T> = { ok: boolean; data?: T; error?: string };
 const send = <T>(message: Record<string, unknown>): Promise<Reply<T>> =>
   chrome.runtime.sendMessage({ ...message, token }).catch(() => ({ ok: false, error: "error" }));
 
+/** The channel with the content script. Not the page's window, where the
+ * page would hear every message too. */
+let port: MessagePort | null = null;
 function toParent(type: string, extra: Record<string, unknown> = {}) {
-  window.parent.postMessage({ type, ...extra }, "*");
+  port?.postMessage({ type, ...extra });
 }
 
 /** The height the list below a field may take, told by the content script
@@ -1607,28 +1611,29 @@ async function refresh(force = false) {
 
 window.addEventListener("message", async (event) => {
   const data = event.data;
-  if (event.source !== window.parent || typeof data?.keyless !== "string") return;
-  if (data.type === "init") {
-    if (token) return;
-    settle();
-    // Until the content script has checked the menu on screen.
-    pageSafe = false;
-    // Adopted only once the background confirms it: the page can post here
-    // too, but cannot know the token.
-    const reply = await chrome.runtime.sendMessage({ type: "hello", token: data.keyless }).catch(() => null);
-    if (reply?.ok && !token) {
-      token = data.keyless;
-      if (data.field) field = data.field;
-      setRoom(data.room);
-      if (mode === "card") cardShown(data);
-      await refresh(true);
-      watchUnseen();
-      if (data.activate) void activate(true);
-    }
-    return;
-  }
-  if (!token || data.keyless !== token) return;
-  switch (data.type) {
+  const channel = event.ports[0];
+  if (token || event.source !== window.parent || data?.type !== "init" || typeof data.keyless !== "string" || !channel) return;
+  settle();
+  // Until the content script has checked the menu on screen.
+  pageSafe = false;
+  // Adopted only once the background confirms it: the page can post here
+  // too, but cannot know the token.
+  const reply = await chrome.runtime.sendMessage({ type: "hello", token: data.keyless }).catch(() => null);
+  if (!reply?.ok || token) return;
+  token = data.keyless;
+  port = channel;
+  port.onmessage = (message) => void fromContent(message.data);
+  if (data.field) field = data.field;
+  setRoom(data.room);
+  if (mode === "card") cardShown(data);
+  await refresh(true);
+  watchUnseen();
+  if (data.activate) void activate(true);
+});
+
+/** What the content script says, through the channel it gave. */
+async function fromContent(data: any) {
+  switch (data?.type) {
     case "safety":
       // Visible again after being hidden or covered: wait a moment again.
       if (data.safe === true && !pageSafe) settle();
@@ -1695,7 +1700,7 @@ window.addEventListener("message", async (event) => {
       focusRow(0);
       break;
   }
-});
+}
 
 // Locked or unlocked meanwhile (by the app, the popup or another menu), or
 // a login saved.

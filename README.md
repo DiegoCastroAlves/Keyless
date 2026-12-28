@@ -125,6 +125,7 @@ pnpm install
 pnpm build            # dist/chrome and dist/firefox
 pnpm test             # field detection on generated pages (headless Chromium)
 pnpm test:firefox     # the same in headless Firefox
+pnpm test:leaks       # what a hostile page can learn from the menus (Chromium)
 
 cd apps/site
 pnpm install

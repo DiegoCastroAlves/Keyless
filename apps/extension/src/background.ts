@@ -412,7 +412,7 @@ async function fillTab(
     if (credentials.password && !filled.password) needs.push("password");
     if (credentials.totp && !filled.otp) needs.push("otp");
   }
-  await setContinuation(tabId, needs.length > 0 ? { id, url, needs, until: Date.now() + CONTINUE_MS, submit } : null);
+  await setContinuation(tabId, needs.length > 0 ? { id, url, frameId: options.frameId ?? 0, needs, until: Date.now() + CONTINUE_MS, submit } : null);
   if (needs.length > 0 || options.step) {
     // The frame that was filled and the page: the next step shows in one of
     // them, often without loading a new page (nothing left: they stop).
@@ -439,8 +439,9 @@ const continueKey = (tabId: number) => `continue:${tabId}`;
 
 interface Continuation {
   id: string;
-  /** The address the login was filled into. */
+  /** The address the login was filled into, and its frame. */
   url: string;
+  frameId: number;
   needs: Step[];
   until: number;
   submit: boolean;
@@ -456,11 +457,18 @@ async function setContinuation(tabId: number, pending: Continuation | null): Pro
   else await chrome.storage.session.remove(continueKey(tabId));
 }
 
-/** What a frame of the tab may ask for: the steps left, if it is of the
- * site the login was filled into. */
-async function continuationFor(tabId: number, frameUrl: string | undefined): Promise<Continuation | null> {
-  const pending = await getContinuation(tabId);
-  return pending && isWebPage(frameUrl) && (await sameSites(frameUrl, pending.url)) ? pending : null;
+/** What a frame of the tab may ask for: the steps left, if it is the one the
+ * login was filled into, or the page, and of the same site. The user does
+ * not choose again, so in doubt they do, in the menu. */
+async function continuationFor(tab: chrome.tabs.Tab, frameId: number | undefined, frameUrl: string | undefined): Promise<Continuation | null> {
+  const pending = await getContinuation(tab.id!);
+  if (!pending || !isWebPage(frameUrl) || (frameId !== 0 && frameId !== pending.frameId)) return null;
+  const [now, first] = [new URL(frameUrl), new URL(pending.url)];
+  // Not encrypted: only where the user agreed to it.
+  if (!isSecurePage(frameUrl) && now.origin !== first.origin) return null;
+  // The page that opened a window can send it to another of the site's hosts.
+  if (now.hostname !== first.hostname && tab.openerTabId !== undefined) return null;
+  return (await sameSites(frameUrl, pending.url)) ? pending : null;
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => void chrome.storage.session.remove(continueKey(tabId)).catch(() => undefined));
@@ -601,6 +609,8 @@ async function fillWhenReady(tabId: number, id: string): Promise<void> {
         // a frame of another site inside the page, which needs the user's
         // confirmation in the popup: left alone.
         if (!frame || (frame.frameId !== 0 && !(await sameOwner(frame.url, tab.url)))) return;
+        // Not encrypted: the menu and the popup ask first.
+        if (!isSecurePage(frame.url)) return;
         await fillTab(tab.id, frame.url, id, { frameId: frame.frameId, submit: true }).catch(() => undefined);
         return;
       }
@@ -727,6 +737,8 @@ interface FormFrame {
   url: string;
   card: boolean;
   identity: boolean;
+  /** The origins of the frames between it and the page (null: not known). */
+  above: string[] | null;
 }
 
 /** Answers to "which frames have card or address fields?", by question. */
@@ -747,18 +759,26 @@ async function formFrames(tabId: number): Promise<FormFrame[]> {
 /** Where a card or an identity picked in a frame's menu goes: that frame,
  * and the tab's other frames with such fields that are of its site or the
  * page's, or (cards) a payment service's. Never other sites' frames (ads,
- * widgets) that happen to ask for a card. Cards only on encrypted pages. */
-async function formTargets(tabId: number, tabUrl: string, from: Registration, kind: "card" | "identity"): Promise<Registration[]> {
+ * widgets) that happen to ask for a card, nor a payment service's inside one
+ * of those: anyone can have an account there. Cards only on encrypted pages.
+ * `expected`: whether the frame picked in is such a one itself; the user is
+ * asked first when it is not. */
+async function formTargets(tabId: number, tabUrl: string, from: Registration, kind: "card" | "identity"): Promise<{ targets: Registration[]; expected: boolean }> {
+  const frames = await formFrames(tabId);
+  const [topSite, fromSite] = await sitesOf(tabUrl, from.url);
+  const allowed = async (frame: { url: string; above: string[] | null }, ...own: string[]) => {
+    if (frame.above === null) return false;
+    const sites = await sitesOf(frame.url, ...frame.above);
+    return sites.every((site) => site !== "" && (own.includes(site) || (kind === "card" && PAYMENT_SITES.has(site))));
+  };
+  const picked = frames.find((frame) => frame.frameId === from.frameId);
+  const expected = from.frameId === 0 || (await sameOwner(from.url, tabUrl)) || (await allowed({ url: from.url, above: picked?.above ?? null }, topSite));
   const targets: Registration[] = [from];
-  const others = (await formFrames(tabId)).filter((frame) => frame.frameId !== from.frameId && frame[kind]);
-  if (others.length === 0) return targets;
-  const [fromSite, topSite, ...sites] = await sitesOf(from.url, tabUrl, ...others.map((frame) => frame.url));
-  others.forEach((frame, i) => {
-    const site = sites[i];
-    const related = site !== "" && (site === fromSite || site === topSite || (kind === "card" && PAYMENT_SITES.has(site)));
-    if (related && (kind !== "card" || isSecurePage(frame.url))) targets.push({ frameId: frame.frameId, url: frame.url });
-  });
-  return targets;
+  for (const frame of frames) {
+    if (frame.frameId === from.frameId || !frame[kind] || (kind === "card" && !isSecurePage(frame.url))) continue;
+    if (await allowed(frame, topSite, fromSite)) targets.push({ frameId: frame.frameId, url: frame.url });
+  }
+  return { targets, expected };
 }
 
 // ----- Saving logins --------------------------------------------------------------
@@ -838,11 +858,33 @@ function formSummary(capture: FormCapture): string {
   return [name, v.email, v.city].filter(Boolean).join(" · ");
 }
 
+/** The page sees whether the prompt shows, and so whether Keyless has what
+ * its form held, or the key copied in it: a few such answers for each site,
+ * not a guess after another (see `captureForm` and `copied` in content.ts,
+ * which also want something the user did). */
+const FORM_CHECKS = 5;
+const FORM_CHECKS_MS = 3_600_000;
+const FORM_CHECKS_KEY = "formChecks";
+
+function mayCheckForm(url: string): Promise<boolean> {
+  return serially(async () => {
+    const site = (await sitesOf(url))[0] || new URL(url).hostname;
+    const since = Date.now() - FORM_CHECKS_MS;
+    const all = (await sessionGet<Record<string, number[]>>(FORM_CHECKS_KEY)) ?? {};
+    const kept = Object.fromEntries(Object.entries(all).map(([key, times]) => [key, times.filter((at) => at > since)] as const).filter(([, times]) => times.length > 0));
+    if ((kept[site]?.length ?? 0) >= FORM_CHECKS) return false;
+    kept[site] = [...(kept[site] ?? []), Date.now()];
+    await chrome.storage.session.set({ [FORM_CHECKS_KEY]: kept });
+    return true;
+  });
+}
+
 /** A payment or address form was sent: offered to save, unless Keyless has
  * it already. */
 async function onFormCapture(tabId: number, url: string, kind: "card" | "identity", values: Record<string, string>) {
   const clean = Object.fromEntries(Object.entries(values).filter(([k, v]) => typeof v === "string" && v.length <= 200 && /^[a-zA-Z0-9]{1,20}$/.test(k)).slice(0, 20));
   if ((await quickStatus()).state === "ready") {
+    if (!(await mayCheckForm(url))) return;
     const check = await call<{ exists: boolean }>("check_form", { kind, values: clean }).catch(() => null);
     if (!check || check.exists) return;
   }
@@ -867,7 +909,7 @@ async function onCopied(tabId: number, url: string, text: string) {
   const site = siteKey(url);
   if (!settings.offerSave || !site || settings.neverSave.includes(site) || settings.hidden.includes(site) || !isWebPage(url)) return;
   const found = await call<{ format: string; service: string; kind: string; exists: boolean } | null>("check_secret", { text }).catch(() => null);
-  if (!found || found.exists) return;
+  if (!found || !(await mayCheckForm(url)) || found.exists) return;
   await setFormCapture(tabId, { kind: "api_key", url, values: { key: text.trim(), label: secretLabel(found.service, found.kind) }, at: Date.now() });
   chrome.tabs.sendMessage(tabId, { type: "keyless-save" }, { frameId: 0 }).catch(() => undefined);
 }
@@ -1581,7 +1623,7 @@ async function afterPasskey(entry: PasskeyRequest, credentialId: string) {
   const itemId = (await conditionalPasskeys(entry)).find((key) => key.credentialId === credentialId)?.itemId;
   if (!itemId) return;
   const until = Date.now() + CONTINUE_MS;
-  await setContinuation(entry.tabId, { id: itemId, url: entry.origin, needs: ["otp"], until, submit: false });
+  await setContinuation(entry.tabId, { id: itemId, url: entry.origin, frameId: entry.frameId, needs: ["otp"], until, submit: false });
   const push = { type: "keyless-continue", needs: ["otp"], until };
   for (const frameId of new Set([entry.frameId, 0])) await chrome.tabs.sendMessage(entry.tabId, push, { frameId }).catch(() => undefined);
 }
@@ -1612,7 +1654,7 @@ chrome.runtime.onConnect.addListener((port) => {
   const sender = port.sender;
   // A page (or a frame in it) where passkeys may be used.
   const page = passkeyOrigin(sender?.url);
-  if (sender?.id !== chrome.runtime.id || sender.frameId === undefined || sender.tab?.id === undefined || !page) {
+  if (sender?.id !== chrome.runtime.id || sender.frameId === undefined || sender.tab?.id === undefined || sender.origin === "null" || !page) {
     port.postMessage({ fallback: true });
     return;
   }
@@ -2142,7 +2184,11 @@ async function handleInline(message: any, sender: chrome.runtime.MessageSender):
         if ((await loadSettings()).confirmFormFill) return { ok: false, error: "confirm_form" };
       }
       // Also the frames a payment service holds the card's fields in.
-      for (const target of await formTargets(tab.id, tab.url, { frameId: reg.frameId, url }, data.kind)) {
+      const { targets, expected } = await formTargets(tab.id, tab.url, { frameId: reg.frameId, url }, data.kind);
+      // Another site's frame (an ad could put its field where the page has
+      // one): the question names that site.
+      if (!expected && message.confirmed !== true) return { ok: false, error: "confirm_form" };
+      for (const target of targets) {
         const message = { type: "keyless-fill-form", ...data, origin: new URL(target.url).origin };
         await chrome.tabs.sendMessage(tab.id, message, { frameId: target.frameId }).catch(() => undefined);
       }
@@ -2217,6 +2263,8 @@ const FRAME_MESSAGES = new Set(["frame_login", "frame_form", "capture", "capture
 async function handleContent(message: any, sender: chrome.runtime.MessageSender): Promise<Reply> {
   // Regular web pages; frames inside them only for a few things.
   if (sender.tab?.id === undefined || sender.frameId === undefined || !isWebPage(sender.url)) return { ok: false, error: "forbidden" };
+  // A sandboxed frame has the site's address, not its origin.
+  if (sender.origin === "null") return { ok: false, error: "forbidden" };
   if (sender.frameId !== 0 && !FRAME_MESSAGES.has(message?.type)) return { ok: false, error: "forbidden" };
   switch (message.type) {
     case "frame_login":
@@ -2239,14 +2287,14 @@ async function handleContent(message: any, sender: chrome.runtime.MessageSender)
       return { ok: true };
     }
     case "continuation": {
-      const pending = await continuationFor(sender.tab.id, sender.url);
+      const pending = await continuationFor(sender.tab, sender.frameId, sender.url);
       return { ok: true, data: pending ? { needs: pending.needs, until: pending.until } : null };
     }
     case "continue_fill": {
       // A step's field showed up, empty, in this frame.
       const step = message.step;
       if (step !== "password" && step !== "otp") return { ok: false, error: "bad_request" };
-      const pending = await continuationFor(sender.tab.id, sender.url);
+      const pending = await continuationFor(sender.tab, sender.frameId, sender.url);
       if (!pending?.needs.includes(step) || !sender.url) return { ok: false, error: "expired" };
       // Once: taken off before filling, so a page that shows the field
       // again (a wrong password) gets nothing more.
@@ -2276,7 +2324,8 @@ async function handleContent(message: any, sender: chrome.runtime.MessageSender)
       // An answer to `formFrames`.
       const answers = formAnswers.get(String(message.nonce ?? ""));
       if (answers && !answers.some((frame) => frame.frameId === sender.frameId)) {
-        answers.push({ frameId: sender.frameId, url: sender.url, card: message.card === true, identity: message.identity === true });
+        const above = Array.isArray(message.above) ? message.above.slice(0, 16).map(String) : null;
+        answers.push({ frameId: sender.frameId, url: sender.url, card: message.card === true, identity: message.identity === true, above });
       }
       return { ok: true };
     }
@@ -2370,9 +2419,6 @@ async function handleContent(message: any, sender: chrome.runtime.MessageSender)
         data.codes = logins.filter((login) => login.totp).length;
         const waiting = conditionalRequests.get(frameKey(sender.tab.id, sender.frameId));
         data.passkeys = waiting ? (await conditionalPasskeys(waiting)).length : 0;
-        const items = await getFormItems().catch(() => null);
-        data.cards = items?.cards.length ?? 0;
-        data.identities = items?.identities.length ?? 0;
       }
       return { ok: true, data };
     }
@@ -2418,10 +2464,13 @@ declare const __FIREFOX__: boolean;
 
 interface AuthRequest {
   id: string;
+  tabId: number;
   requestId: string;
   url: string;
   host: string;
   realm: string;
+  /** The same question from other things the tab loads: answered together. */
+  others: { requestId: string; resolve: (response: chrome.webRequest.BlockingResponse) => void }[];
   windowId: number | null;
   answer: (response: chrome.webRequest.BlockingResponse) => void;
 }
@@ -2436,24 +2485,37 @@ async function authLogins(url: string): Promise<Login[]> {
 
 async function handleAuth(details: chrome.webRequest.OnAuthRequiredDetails): Promise<chrome.webRequest.BlockingResponse> {
   if (details.isProxy || authAnswered.has(details.requestId) || !isWebPage(details.url)) return {};
+  // The page itself, or something it loads from its own site: any page can
+  // load another site's address, and would open windows about it.
+  const by = details.initiator ?? (details as { documentUrl?: string }).documentUrl;
+  if (details.type !== "main_frame" && !(await sameSites(by, details.url))) return {};
   const site = siteKey(details.url);
   if (!site || (await loadSettings()).hidden.includes(site)) return {};
   const current = await quickStatus();
   if (current.state !== "ready" && current.state !== "locked") return {};
   if (current.state === "ready" && (await authLogins(details.url)).length === 0) return {};
+  const host = new URL(details.url).host;
+  const realm = details.realm ?? "";
+  // One window at a time for each tab: more of the same gets its answer, and
+  // the browser asks about the others.
+  const open = [...authRequests.values()].find((entry) => entry.tabId === details.tabId);
+  if (open) return open.host === host && open.realm === realm ? new Promise((resolve) => open.others.push({ requestId: details.requestId, resolve })) : {};
   return new Promise((resolve) => {
     const id = crypto.randomUUID();
     const entry: AuthRequest = {
       id,
+      tabId: details.tabId,
       requestId: details.requestId,
       url: details.url,
-      host: new URL(details.url).host,
-      realm: details.realm ?? "",
+      host,
+      realm,
+      others: [],
       windowId: null,
       answer: (response) => {
         if (!authRequests.delete(id)) return;
         if (entry.windowId !== null) void chrome.windows.remove(entry.windowId).catch(() => undefined);
         resolve(response);
+        for (const other of entry.others) other.resolve(response);
       },
     };
     authRequests.set(id, entry);
@@ -2487,7 +2549,7 @@ async function handleAuthWindow(message: any): Promise<Reply> {
   if (!entry) return { ok: false, error: "expired" };
   const view = async () => {
     const locked = (await quickStatus()).state !== "ready";
-    return { host: entry.host, realm: entry.realm, locked, logins: locked ? [] : await authLogins(entry.url) };
+    return { host: entry.host, realm: entry.realm, insecure: !isSecurePage(entry.url), locked, logins: locked ? [] : await authLogins(entry.url) };
   };
   switch (message.type) {
     case "auth_view":
@@ -2501,8 +2563,10 @@ async function handleAuthWindow(message: any): Promise<Reply> {
     }
     case "auth_choose": {
       const credentials = await call<Credentials>("credentials", { id: String(message.itemId ?? ""), url: entry.url });
-      authAnswered.add(entry.requestId);
-      setTimeout(() => authAnswered.delete(entry.requestId), 600_000);
+      for (const requestId of [entry.requestId, ...entry.others.map((other) => other.requestId)]) {
+        authAnswered.add(requestId);
+        setTimeout(() => authAnswered.delete(requestId), 600_000);
+      }
       entry.answer({ authCredentials: { username: credentials.username, password: credentials.password } });
       return { ok: true };
     }

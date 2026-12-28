@@ -90,7 +90,7 @@ function getAllowed(): boolean | null {
 
 window.addEventListener("message", (event) => {
   const data = event.data;
-  if (event.origin !== location.origin || data?.[TAG] !== "request" || !event.ports[0] || location.origin === "null") return;
+  if (event.origin !== location.origin || data?.[TAG] !== "request" || !event.ports[0] || self.origin === "null") return;
   const page = event.ports[0];
   const request =
     data.kind === "create"

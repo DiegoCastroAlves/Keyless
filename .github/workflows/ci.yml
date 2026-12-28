@@ -65,6 +65,13 @@ jobs:
           pnpm test
           pnpm test:firefox
 
+      # Chromium: Chrome no longer takes an extension from the command line.
+      - name: What a hostile page learns from the browser extension
+        working-directory: apps/extension
+        env:
+          CHROMIUM: chromium
+        run: pnpm test:leaks
+
       - name: Site type check and build
         working-directory: apps/site
         run: |

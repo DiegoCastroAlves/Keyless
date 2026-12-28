@@ -773,9 +773,24 @@ or a password it suggested.
   until the user picks one, and then only to type it into the page.
 - **A page cannot drive the menus.** The content script registers a random
   token with the background script and hands it to its menus by
-  `postMessage` addressed to the extension origin. The background script
-  answers menus only with the token of their tab, so a page that embeds the
-  menu page itself gets nothing.
+  `postMessage` addressed to the extension origin, with one end of a private
+  channel (`MessageChannel`) that every later message goes through, both
+  ways: the page neither hears the menus nor can write to them. The
+  background script answers menus only with the token of their tab, so a
+  page that embeds the menu page itself gets nothing. Keys count only when
+  the user pressed them.
+- **What a page can learn without the user choosing anything.** A page can
+  see where Keyless's elements are (`elementFromPoint`), so their size is
+  something it can read, although not what they say. What it could learn by
+  trying is closed: a menu never follows what is written in the field (it
+  is not filtered by it, and closes when the user types); the button in a
+  field looks the same whether or not there is a card or an identity to
+  fill; the list of SSH keys opens only in a box the user clicked or reached
+  with Tab; the page is dimmed the same way for a passkey request whether
+  Keyless has one for the site or not. `apps/extension/test/leaks.mjs`
+  checks this against a page that tries, with a full vault and an empty one.
+  What is left: how many logins the site itself has, and how many rows an
+  open menu shows.
 - **A page cannot trick the user into clicking the menus** (clickjacking).
   The menus live in the browser's top layer, above the page, under a random
   tag; changes the page makes to their element are undone, and the page's
@@ -807,11 +822,14 @@ or a password it suggested.
   the frame blurs or fades it, as iCloud's does with Apple's sign-in), is
   shown by the page instead, still acting only for the frame and taking
   clicks only as the page's own menus do: where the frame can be found by
-  its address and size, under its field, otherwise at the top. The popup fills a frame from another site than the page only after
+  its address and size, under its field (only the part of it that shows
+  inside the frame: it cannot put the menu under a field of the page's),
+  otherwise at the top. The popup fills a frame from another site than the page only after
   the user confirms a warning naming both sites (the shortcut skips such
   frames). The sign-in card and the "Save login?" prompt are the page's
-  only. Sandboxed frames are never filled, and a frame that navigated
-  meanwhile refuses the fill.
+  only. Sandboxed frames (told by their opaque origin, as their address is
+  still the site's) are never filled, and a frame that navigated meanwhile
+  refuses the fill.
 - **Only visible fields are filled.** A field that is tiny, transparent
   (counting its parents' opacity), clipped away, moved off the page or out
   of a box that hides its overflow, or covered by something else ("honeypot"
@@ -850,9 +868,13 @@ or a password it suggested.
   page asked only for part of the login (the username first, the password
   or a one-time code on the next page or view), the background keeps which
   login it was, the address it was filled into and what is left, for 30
-  seconds; only the item id, never a secret. A frame of the same site asks
-  for the next step once its field shows up, empty and visible; the app
-  checks the login against that frame's address again, as for any fill.
+  seconds; only the item id, never a secret. The frame that was filled, or
+  the page, asks for the next step once its field shows up, empty and
+  visible, while it is of the same site; the app checks the login against
+  that frame's address again, as for any fill. Where the user did not agree
+  to it, a page without encryption gets no step, nor does another host of
+  the site in a window that a page opened (that page can send it anywhere):
+  there the user picks in the menu again.
   Each step is filled once (a page that shows the password field again
   after a wrong password gets nothing more), and the user typing in a login
   field, the tab going to another site or the time running out ends it.
@@ -864,7 +886,8 @@ or a password it suggested.
   can be used, otherwise a small Keyless window for the master password
   (throttled like the lock screen). The main window stays hidden.
 - **Saving logins.** When the user sends a login or sign-up form (a form
-  sent by a page script does not count), the content script reports the
+  sent by a page script does not count: browsers call that event trusted
+  too, so it must come right after something the user did), the content script reports the
   username and password the user typed (it can read them anyway, as the page
   can); card codes, PINs and one-time codes are left out. They wait in the
   browser's session storage, which is kept in memory, for at most 5 minutes.
@@ -895,7 +918,10 @@ or a password it suggested.
   of the same site as that frame or the page, or of a known payment service
   (a short list: Stripe, Braintree, Adyen, PayPal, Mercado Pago and the
   like), asked right then which have such fields; never to other sites'
-  frames, like ads, that happen to ask for a card.
+  frames, like ads, that happen to ask for a card, nor to a payment
+  service's frame inside one of those. A card or an identity picked in
+  another site's frame, but a payment service's, is filled only after the
+  user confirms it, reading that site's name.
 - **Passkeys.** A script in the page's own world replaces
   `navigator.credentials.create/get` and only relays the request; the
   extension takes the origin from the browser (https or localhost), and the
@@ -911,8 +937,8 @@ or a password it suggested.
   prompt or window, as in Bitwarden); the window's Cancel refuses it. A
   site that names another site's relying party is refused before the
   prompt opens. It opens even when Keyless has no passkey for the site (as
-  in Bitwarden), so a page cannot learn without the user whether Keyless
-  has one. Keys are ES256,
+  in Bitwarden), over the page dimmed the same way, so a page cannot learn
+  without the user whether Keyless has one. Keys are ES256,
   created and used in the app, stored in the item like any other secret;
   responses use "none" attestation, a counter that stays 0 and the backup
   flags of a synced passkey. User verification is reported because Keyless
@@ -990,7 +1016,11 @@ or a password it suggested.
   app.
 - **Cards and identities typed in forms** are offered for saving like
   logins (not when Keyless already has the same card or identity, and not
-  on sites where saving is off), and saved only when the user says so.
+  on sites where saving is off), and saved only when the user says so. The
+  page can see whether the offer shows, and so whether Keyless has what its
+  form held: it gets one answer for each click or Enter of the user's, and
+  at most five an hour for each site, so it cannot try one guess after
+  another. It can still check a guess or two that way.
 - **Context menu**: open the Keyless menu at a field, save the login typed
   in its form now, hide Keyless on the site, lock. The field's menu offers
   the same "save now" when a password typed by hand (not filled by
@@ -999,12 +1029,15 @@ or a password it suggested.
   from an extension window that lists the logins for that address only;
   the credentials go to the browser through `webRequestAuthProvider`
   (Chromium) or a blocking `onAuthRequired` (Firefox), never through a
-  page.
+  page. Only for the page itself and what it loads from its own site, one
+  window at a time for each tab; on a connection that is not encrypted the
+  window asks before sending the login.
 - **"Sign in with" logins** (Google, Apple, Microsoft…) are filled by
   pressing the page's button for the provider. On the provider's own sign-in
   pages that follow (a fixed list of hosts per provider), the content
   script is told the account's email to pick, and only there, for three
-  minutes. A provider button the user presses on a site without such a
+  minutes; it presses what shows that account by itself, never the button
+  that sends a form (a consent page's may say anything). A provider button the user presses on a site without such a
   login is remembered for ten minutes in session storage; back on the site,
   Keyless offers to save one, linked to the provider's login the user filled
   there, or to the one with the email the user picked in the provider's
@@ -1024,7 +1057,8 @@ or a password it suggested.
   checks its shape against the known formats (`secret_patterns`) and
   answers only whether it is one and whether it is saved already. Keyless
   offers to save a new one as an API credential noting the site; it is never
-  used to fill pages.
+  used to fill pages. Answers to a page are counted with those about its
+  forms (see above).
 - **The tutorial** (keyless.diegoalves.dev/tutorial/, opened once after
   installing and from the popup's menu) is a static page whose practice forms
   send nothing (`form-action 'none'`, `connect-src 'none'`); it tells

@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node test/run.mjs",
     "test:firefox": "node test/run.mjs --firefox",
+    "test:leaks": "node test/leaks.mjs",
     "package": "pnpm build && node package.mjs"
   },
   "devDependencies": {

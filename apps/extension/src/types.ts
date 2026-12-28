@@ -45,9 +45,6 @@ export interface Status {
 export interface PageState {
   state: Status["state"];
   count: number;
-  /** Saved credit cards and identities (for payment and address forms). */
-  cards?: number;
-  identities?: number;
   /** The user asked Keyless to stay out of this site. */
   hidden?: boolean;
   /** Show the sign-in card on login forms. */

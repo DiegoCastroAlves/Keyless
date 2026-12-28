@@ -14,7 +14,7 @@
 (() => {
   const credentials = navigator.credentials;
   // Sandboxed frames, with no origin of their own, keep the browser's.
-  if (!credentials || typeof PublicKeyCredential === "undefined" || location.origin === "null") return;
+  if (!credentials || typeof PublicKeyCredential === "undefined" || self.origin === "null") return;
   const nativeCreate = credentials.create.bind(credentials);
   const nativeGet = credentials.get.bind(credentials);
   const TAG = "keyless-webauthn";

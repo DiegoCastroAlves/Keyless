@@ -75,8 +75,17 @@ const PASSKEY_WIDTH = 380;
 
 /** The page itself, not a frame inside it. */
 const TOP = window === window.top;
-/** A sandboxed frame: never filled. */
-const SANDBOXED = location.origin === "null";
+/** A sandboxed frame: never filled. Its own origin is opaque; the one in its
+ * address is still the site's. */
+const SANDBOXED = self.origin === "null";
+
+/** The origins of the frames between this one and the page, nearest first:
+ * none for a frame of the page itself, null when the browser cannot tell. */
+function framesAbove(): string[] | null {
+  if (TOP || window.parent === window.top) return [];
+  const origins = (location as { ancestorOrigins?: DOMStringList }).ancestorOrigins;
+  return origins ? Array.from(origins).slice(0, -1) : null;
+}
 
 /** Proves to the background that a menu was opened by this script. Not
  * crypto.randomUUID: that needs a secure context, and http pages are not. */
@@ -311,8 +320,9 @@ function offers(state: PageState | null, field: HTMLInputElement | null): boolea
   if (state?.state !== "ready" || !field) return false;
   const kind = fieldKind(field);
   const form = kind ? null : formKindOf(field);
-  if (form === "card") return (state.cards ?? 0) > 0;
-  if (form === "identity") return (state.identities ?? 0) > 0;
+  // Whether there is one to fill, the menu says: the button's size, which
+  // the page can measure without the user doing anything, must not.
+  if (form) return true;
   if (kind === "otp") return (state.codes ?? 0) > 0;
   if (wantsPasskey(field) && (state.passkeys ?? 0) > 0) return true;
   return state.count > 0 || isNewPassword(field);
@@ -501,6 +511,13 @@ const EXPECTED_STYLE: Record<string, string> = {
  * also check this themselves where the browser can (see inline.ts). */
 function untouched(): boolean {
   if (!host.isConnected || (topLayer && !host.matches(":popover-open"))) return false;
+  // A view transition paints the page's own pictures over everything, the
+  // top layer too, and clicks can go through them.
+  try {
+    if (document.documentElement.matches(":active-view-transition")) return false;
+  } catch {
+    // A browser without them, or without the selector.
+  }
   const style = getComputedStyle(host);
   for (const [name, expected] of Object.entries(EXPECTED_STYLE)) {
     const value = style.getPropertyValue(name);
@@ -574,6 +591,9 @@ class Frame {
   /** Its page has loaded: until then its window is still a blank page of
    * the page's origin, and messages for it are not sent. */
   private ready = false;
+  /** This script's end of the channel with the menu, handed to it as it
+   * loads. Messages sent through the page's window would reach the page. */
+  private port: MessagePort | null = null;
   /** What the menu is shown for, told when it loads (again after a reload,
    * see mount). `passkey`: the card, for the site's passkey request;
    * `enter`: it was not on screen (the card slides in). */
@@ -627,7 +647,12 @@ class Frame {
           // Also when it reloads after being moved (see mount).
           this.iframe.addEventListener("load", () => {
             this.ready = true;
-            this.post({ type: "init", ...this.details });
+            this.port?.close();
+            const { port1, port2 } = new MessageChannel();
+            this.port = port1;
+            port1.onmessage = (event) => fromMenu(this, event.data);
+            // Addressed to the extension: the page never sees the token.
+            this.iframe.contentWindow?.postMessage({ type: "init", ...this.details, keyless: this.token }, EXTENSION_ORIGIN, [port2]);
             // Reloaded, it is set up again, not activated again.
             this.details = { activate: false, field: this.details.field, room: this.room || undefined, passkey: this.details.passkey };
             resolve();
@@ -645,6 +670,7 @@ class Frame {
   hide() {
     this.open = false;
     this.iframe.classList.remove("open");
+    dim();
   }
 
   resize(height: number) {
@@ -657,8 +683,7 @@ class Frame {
   }
 
   post(message: Record<string, unknown>) {
-    if (!this.ready) return;
-    this.iframe.contentWindow?.postMessage({ ...message, keyless: this.token }, EXTENSION_ORIGIN);
+    if (this.ready) this.port?.postMessage(message);
   }
 }
 
@@ -699,11 +724,16 @@ function pickAccount(account: string): boolean {
   const wanted = account.trim().toLowerCase();
   if (!wanted) return false;
   const marked = document.querySelector<HTMLElement>(`[data-identifier="${CSS.escape(wanted)}"], [data-email="${CSS.escape(wanted)}"]`);
+  // The account by itself, not inside another word; and never a form's
+  // button: on a consent page it may say anything ("Authorize <app's name>").
+  const letters = "[\\p{L}\\p{N}._%+@-]";
+  const whole = new RegExp(`(?<!${letters})${wanted.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!${letters})`, "u");
   const listed =
     marked ??
     deepQuery<HTMLElement>(document, `${CLICKABLE}, li, [role="option"], [tabindex]`).find((element) => {
+      if ((element instanceof HTMLButtonElement || element instanceof HTMLInputElement) && element.type === "submit" && element.form) return false;
       const text = (element.textContent ?? "").trim().toLowerCase();
-      return visible(element) && text.length < 160 && text.includes(wanted);
+      return visible(element) && text.length < 160 && whole.test(text);
     });
   if (listed) {
     listed.click();
@@ -834,9 +864,16 @@ function mayBeSecret(text: string): boolean {
   return text.length >= 16 && text.length <= 600 && !/\s/.test(text) && /[a-z]/i.test(text) && /\d/.test(text);
 }
 
+/** The user's last act a copied word was asked about for. */
+let copiedAt = 0;
+
+/** Not offered when Keyless has it, which the page can see: one answer for
+ * each thing the user does (a page can copy by itself after a click). */
 function copied(text: string) {
   const word = text.trim();
-  if (mayBeSecret(word)) void send({ type: "copied", text: word });
+  if (!mayBeSecret(word) || copiedAt === lastAct || Date.now() - lastAct > SEND_MS) return;
+  copiedAt = lastAct;
+  void send({ type: "copied", text: word });
 }
 
 document.addEventListener(
@@ -917,23 +954,25 @@ function placeSsh() {
 
 let sshFollow: ReturnType<typeof setInterval> | undefined;
 
-document.addEventListener(
-  "focusin",
-  (e) => {
-    const target = eventTarget(e);
-    if (SANDBOXED || !(target instanceof Element) || !isSshKeyField(target) || target.value.trim() !== "") return;
-    void getPageState().then((state) => {
-      // Filled meanwhile (Keyless focuses the box as it fills it).
-      if (state?.state !== "ready" || state.hidden || target.value.trim() !== "") return;
-      sshField = target;
-      sshFrame ??= new Frame("ssh");
-      sshFrame.show();
-      placeSsh();
-      sshFollow ??= setInterval(placeSsh, 200);
-    });
-  },
-  true,
-);
+/** The list opens only in a box the user clicked or reached with Tab: the
+ * page can measure it, and so count the keys. */
+function openSsh(e: Event) {
+  const target = eventTarget(e);
+  if (SANDBOXED || !e.isTrusted || !(target instanceof Element) || !isSshKeyField(target) || target.value.trim() !== "") return;
+  if ((sshFrame?.open && sshField === target) || !userWentTo(target)) return;
+  void getPageState().then((state) => {
+    // Filled meanwhile (Keyless focuses the box as it fills it).
+    if (state?.state !== "ready" || state.hidden || target.value.trim() !== "") return;
+    sshField = target;
+    sshFrame ??= new Frame("ssh");
+    sshFrame.show();
+    placeSsh();
+    sshFollow ??= setInterval(placeSsh, 200);
+  });
+}
+document.addEventListener("focusin", openSsh, true);
+// A box the page had focused itself.
+document.addEventListener("click", openSsh, true);
 
 document.addEventListener(
   "mousedown",
@@ -968,9 +1007,18 @@ function fillSshKey(publicKey: string, title: string) {
   sshFrame?.hide();
 }
 
+/** The card shows the site's passkey request. */
+let cardPasskey = false;
+
+/** The page is dimmed while its passkey request shows, in the card or in
+ * the prompt: which of the two depends on whether Keyless has a passkey for
+ * the site, and the page could tell them apart by what they cover. */
+function dim() {
+  scrim.style.display = passkeyFrame?.open || (card?.open && cardPasskey) ? "block" : "none";
+}
+
 function hidePasskey() {
   passkeyFrame?.hide();
-  scrim.style.display = "none";
   // The sign-in card comes back if the page still wants it.
   void scan();
 }
@@ -982,9 +1030,10 @@ function showPasskeyPrompt() {
   passkeyFrame ??= new Frame("passkey");
   // Nothing else of Keyless's on top of the dimmed page.
   closeMenu();
-  card?.hide();
-  scrim.style.display = "block";
   passkeyFrame.show();
+  cardPasskey = false;
+  card?.hide();
+  dim();
 }
 
 /** The site asks to sign in with a passkey: the sign-in card shows it
@@ -994,6 +1043,8 @@ function showPasskeyCard() {
   cardHeld = true;
   card ??= new Frame("card");
   card.show({ field: { newPassword: false, maxLength: null, code: false }, passkey: true });
+  cardPasskey = true;
+  dim();
 }
 
 let card: Frame | null = null;
@@ -1111,7 +1162,11 @@ function frameFieldRect(origin: string, rect: Record<string, number>): DOMRect |
   const style = getComputedStyle(frame);
   const left = box.left + frame.clientLeft + parseFloat(style.paddingLeft);
   const top = box.top + frame.clientTop + parseFloat(style.paddingTop);
-  return new DOMRect(left + x, top + y, width, height);
+  // Only what shows of the field inside the frame: the frame says where it
+  // is, and could put the menu under a field of the page's.
+  const [x1, y1] = [Math.max(0, x), Math.max(0, y)];
+  const [x2, y2] = [Math.min(frame.clientWidth, x + width), Math.min(frame.clientHeight, y + height)];
+  return x2 - x1 >= 1 && y2 - y1 >= 1 ? new DOMRect(left + x1, top + y1, x2 - x1, y2 - y1) : null;
 }
 
 /** Puts the detached menu under its field (or above it), like `place`. */
@@ -1172,10 +1227,34 @@ let lastTab = 0;
 document.addEventListener("pointerdown", (e) => e.isTrusted && (lastPointer = { target: eventTarget(e), at: Date.now() }), true);
 document.addEventListener("keydown", (e) => e.isTrusted && e.key === "Tab" && (lastTab = Date.now()), true);
 
+/** How long after the user's click or key a form being sent is theirs (some
+ * pages check it first). */
+const SEND_MS = 5000;
+/** When the user last clicked or typed in the page. */
+let lastAct = 0;
+/** Their last press that can send a form: a click, Enter or Space. */
+let press = { at: 0, used: false };
+for (const type of ["pointerdown", "keydown", "click"] as const) {
+  document.addEventListener(
+    type,
+    (e) => {
+      if (!e.isTrusted) return;
+      const now = Date.now();
+      // A click comes after its own press, unless a screen reader, say, made
+      // it. A script's `label.click()` clicks the label's field, and the
+      // browser calls that trusted: nobody did anything then.
+      if (type === "click" && navigator.userActivation?.isActive === false) return;
+      if (type === "click" ? now - press.at > SEND_MS : !(e instanceof KeyboardEvent) || ((e.key === "Enter" || e.key === " ") && !e.repeat)) press = { at: now, used: false };
+      lastAct = now;
+    },
+    true,
+  );
+}
+
 /** The user clicked the field or reached it with Tab just now. A click in
  * a closed shadow root shows only its host (and the focus has not moved
  * yet), so a click on a host of the field counts. */
-function userWentTo(field: HTMLInputElement): boolean {
+function userWentTo(field: Element): boolean {
   let clicked = false;
   for (let node: Element | null = field; node && !clicked; node = composedParent(node)) clicked = lastPointer.target === node;
   return (clicked && Date.now() - lastPointer.at < 1500) || Date.now() - lastTab < 1000;
@@ -1244,6 +1323,7 @@ async function scan() {
 function dismissCard() {
   cardDismissed = true;
   cardHeld = false;
+  cardPasskey = false;
   card?.hide();
   observer.disconnect();
 }
@@ -1353,7 +1433,9 @@ function watchField() {
 document.addEventListener(
   "keydown",
   (e) => {
-    if (eventTarget(e) !== current) return;
+    // The user's keys only: the page could move the focus into the menu, and
+    // their next Enter would pick what is there.
+    if (!e.isTrusted || eventTarget(e) !== current) return;
     if (!menu?.open) {
       if (!elsewhere) return;
       if (e.key === "ArrowDown") {
@@ -1403,12 +1485,10 @@ window.addEventListener("focus", () => {
   void scan();
 });
 
-// Messages from the menus. Only their frames can be the source; the page
-// cannot pretend to be them.
-window.addEventListener("message", (event) => {
-  const frame = openFrames().find((f) => f && event.source === f.iframe.contentWindow) ?? null;
-  if (!frame || event.origin !== EXTENSION_ORIGIN) return;
-  const data = event.data;
+/** Messages from the menus, through the channel each got as it loaded:
+ * the page can neither read them nor pretend to be a menu. */
+function fromMenu(frame: Frame, data: any) {
+  if (!openFrames().includes(frame)) return;
   switch (data?.type) {
     case "size":
       frame.resize(Math.max(0, Math.min(Number(data.height) || 0, 640)));
@@ -1437,13 +1517,17 @@ window.addEventListener("message", (event) => {
       break;
     case "hold":
       if (frame !== card) break;
+      // Held while signing in, once the user chose: the page is theirs again.
       cardHeld = data.on === true;
+      cardPasskey = false;
+      dim();
       if (!cardHeld) void scan();
       break;
     case "passkey_done":
       // The card is done with the site's passkey request.
       if (frame !== card) break;
       cardHeld = false;
+      cardPasskey = false;
       card.hide();
       void scan();
       break;
@@ -1453,9 +1537,8 @@ window.addEventListener("message", (event) => {
     case "passkey_card":
       // Unlocked in the prompt: the card takes the request.
       if (frame !== passkeyFrame) break;
-      passkeyFrame.hide();
-      scrim.style.display = "none";
       showPasskeyCard();
+      passkeyFrame.hide();
       break;
     case "save_now":
       // "Save in Keyless" in the menu: now, without waiting for the sign-in
@@ -1466,7 +1549,7 @@ window.addEventListener("message", (event) => {
       }
       break;
   }
-});
+}
 
 // Login forms that appear later (single-page apps, dialogs).
 let scanTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1510,10 +1593,10 @@ function capture(anchor: HTMLInputElement | null, force = false) {
   if (SANDBOXED) return;
   const scope: ParentNode = anchor?.form ?? document;
   // Payment forms are not logins: offered as a card.
-  if (formParts(anchor, "card").size >= 2) return captureForm(anchor, "card");
+  if (formParts(anchor, "card").size >= 2) return captureForm(anchor, "card", force);
   const passwords = deepQuery<HTMLInputElement>(scope, 'input[type="password"]').filter(isLoginPassword);
   // An address form, without a password: offered as an identity.
-  if (passwords.length === 0 && formParts(anchor, "identity").size >= 3) return captureForm(anchor, "identity");
+  if (passwords.length === 0 && formParts(anchor, "identity").size >= 3) return captureForm(anchor, "identity", force);
   // Sign-up and change-password forms: the new password, and the current one.
   let chosen = passwords.find(isNewPassword) ?? null;
   let currentPassword = passwords.find((p) => !isNewPassword(p) && p.value !== chosen?.value) ?? null;
@@ -1547,15 +1630,19 @@ function capture(anchor: HTMLInputElement | null, force = false) {
 }
 
 /** A payment or address form being sent: what was typed in it, offered to
- * save as a card or an identity (see background.ts). */
-function captureForm(anchor: HTMLInputElement | null, kind: FormKind) {
+ * save as a card or an identity (see background.ts). Not offered when
+ * Keyless has it, which the page can see: one answer for each press of the
+ * user's, or a page could try one guess after another. */
+function captureForm(anchor: HTMLInputElement | null, kind: FormKind, force: boolean) {
   if (!TOP && kind === "identity") return;
+  if (!force && (press.used || Date.now() - press.at > SEND_MS)) return;
   const values: Record<string, string> = {};
   for (const [control, part] of formParts(anchor, kind)) {
     const value = control instanceof HTMLSelectElement ? (control.selectedOptions[0]?.text ?? control.value) : control.value;
     if (value.trim()) values[part] = value.trim();
   }
   if (kind === "card" ? !values.number : Object.keys(values).length < 3) return;
+  press.used = true;
   void send({ type: "capture_form", kind, values });
 }
 
@@ -1594,8 +1681,10 @@ function fillNewPassword(password: string) {
 }
 
 function onSubmit(e: Event) {
-  // A page script submitting a form is not the user signing in.
-  if (!e.isTrusted) return;
+  // A page script submitting a form is not the user signing in. The browser
+  // calls the event trusted all the same (`form.requestSubmit()`, a script's
+  // `button.click()`): it is the user's only right after they did something.
+  if (!e.isTrusted || Date.now() - lastAct > SEND_MS) return;
   const form = e.target instanceof HTMLFormElement ? e.target : null;
   if (form) capture(deepQuery<HTMLInputElement>(form, 'input[type="password"]')[0] ?? deepQuery<HTMLInputElement>(form, "input")[0] ?? null);
 }
@@ -1662,7 +1751,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === "keyless-forms" && typeof message.nonce === "string") {
     // Which frames have card or address fields, for a card being filled.
     const forms = formKinds();
-    if (forms.card || forms.identity) void send({ type: "frame_form", nonce: message.nonce, ...forms });
+    if (forms.card || forms.identity) void send({ type: "frame_form", nonce: message.nonce, ...forms, above: framesAbove() });
     return;
   }
   if (message?.type === "keyless-passkeys" && typeof message.count === "number") {

@@ -17,6 +17,8 @@ const send = <T>(message: Record<string, unknown>): Promise<Reply<T>> =>
 interface View {
   host: string;
   realm: string;
+  /** Not encrypted: asked before the login is sent. */
+  insecure: boolean;
   locked: boolean;
   logins: Login[];
 }
@@ -60,13 +62,22 @@ function render(view: View) {
         avatar(login, `https://${view.host}`),
         el("span", { className: "text" }, el("span", { className: "title", textContent: login.title }), el("span", { className: "sub", textContent: login.username || login.vault })),
       );
-      row.addEventListener("click", () => void act("auth_choose", { itemId: login.id }));
+      row.addEventListener("click", () => (view.insecure ? confirmInsecure(view, login.id) : void act("auth_choose", { itemId: login.id })));
       list.append(row);
     }
     body.append(el("p", { className: "muted", textContent: t("authHint") }), list);
   }
   const foot = el("div", { className: "passkey-foot" }, browserDialog, el("span", { className: "grow" }), cancel, ...(primary ? [primary] : []));
   app.replaceChildren(header, el("div", {}, body, foot));
+}
+
+/** The website's connection is not encrypted: the user decides, knowing it. */
+function confirmInsecure(view: View, itemId: string) {
+  const back = button(t("cancel"), "secondary", () => render(view));
+  const go = button(t("fillAnyway"), "primary", () => void act("auth_choose", { itemId }));
+  const body = el("section", { className: "passkey-body" }, el("h2", { textContent: t("authTitle", view.host) }), el("p", { textContent: t("insecureFillWarning", view.host) }));
+  app.querySelector("div")!.replaceChildren(body, el("div", { className: "passkey-foot" }, el("span", { className: "grow" }), back, go));
+  back.focus();
 }
 
 async function load() {
