@@ -119,7 +119,11 @@ pub fn key_file_key(contents: &[u8]) -> Zeroizing<[u8; 32]> {
 }
 
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    text.len().is_multiple_of(2).then(|| (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()).flatten()
+    // Digits only: any other text may not even split into pairs of bytes.
+    if !text.len().is_multiple_of(2) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
 }
 
 /// The composite key: password and key file.
@@ -166,6 +170,16 @@ fn le_u64(bytes: Option<&Vec<u8>>) -> Option<u64> {
     }
 }
 
+/// Whether to run Argon2 as a file asks. KeePass's apps make databases that
+/// take a second or a few to open (64 MiB to 1 GiB); a file made to hang
+/// Keyless or use up the memory is refused: at most 2 GiB, and 64 GiB gone
+/// over in all (1 GiB 64 times, 64 MiB 1024 times), which takes a recent
+/// computer about half a minute.
+fn argon2_within_limits(memory_kib: u64, iterations: u64, parallelism: u64) -> bool {
+    const GIB: u64 = 1024 * 1024;
+    memory_kib <= 2 * GIB && iterations <= 100_000 && parallelism <= 256 && memory_kib * iterations <= 64 * GIB
+}
+
 fn derive(kdf: &std::collections::HashMap<String, Vec<u8>>, composite: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
     let uuid = kdf.get("$UUID").ok_or_else(damaged)?;
     if uuid.as_slice() == KDF_AES {
@@ -186,7 +200,7 @@ fn derive(kdf: &std::collections::HashMap<String, Vec<u8>>, composite: &[u8; 32]
     let memory_kib = le_u64(kdf.get("M")).ok_or_else(damaged)? / 1024;
     let iterations = le_u64(kdf.get("I")).ok_or_else(damaged)?;
     let parallelism = le_u64(kdf.get("P")).ok_or_else(damaged)?;
-    if memory_kib > 4 * 1024 * 1024 || iterations > 100_000 || parallelism > 256 {
+    if !argon2_within_limits(memory_kib, iterations, parallelism) {
         return Err(Error::UnsafeKdfParams);
     }
     let version = match le_u64(kdf.get("V")) {

@@ -274,6 +274,9 @@ pub struct AppState {
     pub pending_recovery: Mutex<Option<crate::recovery::PendingRecovery>>,
     /// The recovery key just made, until the user is done saving it.
     pub shown_recovery_key: Mutex<Option<Zeroizing<String>>>,
+    /// When the Secret Key was last shown, until Keyless locks: its
+    /// Emergency Kit may copy it for a while (see `auth`).
+    pub secret_key_shown: Mutex<Option<Instant>>,
     /// Newer Keyless version found by the update check.
     pub update: Mutex<Option<crate::updates::UpdateInfo>>,
     /// An update is being downloaded or installed.

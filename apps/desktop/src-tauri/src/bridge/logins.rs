@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
 use zeroize::Zeroizing;
 
-use super::handlers::{Page, match_score, site_of};
+use super::handlers::{Page, Scope, match_score, site_of};
 use crate::{
     error::AppResult,
     items::{self, ItemDraft},
@@ -28,13 +28,13 @@ fn is_login(category: Category) -> bool {
 }
 
 /// Vaults a login can be saved to; the personal one first.
-pub async fn vaults(app: &AppHandle) -> Result<Value, &'static str> {
+pub async fn vaults(app: &AppHandle, scope: &Scope) -> Result<Value, &'static str> {
     let state = app.state::<AppState>();
     let vaults = items::list_vaults(&state).await.map_err(|_| "locked")?;
     Ok(Value::Array(
         vaults
             .into_iter()
-            .filter(|v| v.can_write && !v.orphaned)
+            .filter(|v| v.can_write && !v.orphaned && scope.allows(&v.id))
             .map(|v| json!({ "id": v.id, "name": v.name }))
             .collect(),
     ))
@@ -48,7 +48,7 @@ pub async fn vaults(app: &AppHandle) -> Result<Value, &'static str> {
 /// `candidates` are the page's logins: the one whose password is `current`
 /// (the current password typed in a change-password form) first, then
 /// those with this username. `current` marks the login being changed.
-pub async fn check(app: &AppHandle, url: &str, username: &str, password: &str, current: &str) -> Result<Value, &'static str> {
+pub async fn check(app: &AppHandle, scope: &Scope, url: &str, username: &str, password: &str, current: &str) -> Result<Value, &'static str> {
     let page = Page::parse(url).ok_or("bad_request")?;
     let state = app.state::<AppState>();
     let guard = state.session.lock().await;
@@ -58,7 +58,7 @@ pub async fn check(app: &AppHandle, url: &str, username: &str, password: &str, c
     let mut candidates: Vec<((bool, bool), Value)> = Vec::new();
     for (id, item) in &session.items {
         let o = &item.overview;
-        if o.trashed_at.is_some() || o.archived || !is_login(o.category) {
+        if !scope.allows(&item.vault_id) || o.trashed_at.is_some() || o.archived || !is_login(o.category) {
             continue;
         }
         if !o.urls.iter().any(|u| match_score(&page, u) > 0) {
@@ -144,12 +144,13 @@ fn login_field(purpose: FieldPurpose, value: &str) -> Field {
 }
 
 /// The vault a new item from the browser goes into: the one chosen, or the
-/// first the user can write to.
-pub(crate) async fn target_vault(app: &AppHandle, vault_id: Option<&str>) -> Result<String, &'static str> {
+/// first the user can write to, of those this browser may use.
+pub(crate) async fn target_vault(app: &AppHandle, scope: &Scope, vault_id: Option<&str>) -> Result<String, &'static str> {
     match vault_id {
-        Some(id) => Ok(id.to_string()),
+        Some(id) if scope.allows(id) => Ok(id.to_string()),
+        Some(_) => Err("no_vault"),
         None => {
-            let vaults = vaults(app).await?;
+            let vaults = vaults(app, scope).await?;
             Ok(vaults.as_array().and_then(|list| list.first()).and_then(|v| v["id"].as_str()).ok_or("no_vault")?.to_string())
         }
     }
@@ -163,6 +164,7 @@ const PROVIDERS: [&str; 12] = ["google", "apple", "microsoft", "github", "facebo
 /// in with, when the extension knows it.
 pub async fn save_sign_in_with(
     app: &AppHandle,
+    scope: &Scope,
     url: &str,
     provider: &str,
     title: &str,
@@ -182,7 +184,7 @@ pub async fn save_sign_in_with(
             .and_then(|id| session.items.get(id).filter(|i| i.overview.category == Category::Login && i.overview.trashed_at.is_none()).map(|_| id.to_string()))
             .unwrap_or_default();
         for (id, item) in &session.items {
-            if item.overview.trashed_at.is_some() || !item.overview.urls.iter().any(|u| match_score(&page, u) > 0) {
+            if !scope.allows(&item.vault_id) || item.overview.trashed_at.is_some() || !item.overview.urls.iter().any(|u| match_score(&page, u) > 0) {
                 continue;
             }
             let Ok((_, details)) = items::load_details(&state, session, id) else { continue };
@@ -192,7 +194,7 @@ pub async fn save_sign_in_with(
         }
         link
     };
-    let vault_id = target_vault(app, vault_id).await?;
+    let vault_id = target_vault(app, scope, vault_id).await?;
     let draft = ItemDraft {
         vault_id,
         title: match title.trim() {
@@ -218,6 +220,7 @@ pub async fn save_sign_in_with(
 /// Saves a new login for the page.
 pub async fn save_new(
     app: &AppHandle,
+    scope: &Scope,
     url: &str,
     title: &str,
     username: &str,
@@ -225,7 +228,7 @@ pub async fn save_new(
     vault_id: Option<&str>,
 ) -> Result<Value, &'static str> {
     let state = app.state::<AppState>();
-    let vault_id = target_vault(app, vault_id).await?;
+    let vault_id = target_vault(app, scope, vault_id).await?;
     let title = match title.trim() {
         "" => suggested_title(&page_host(url)),
         title => title.to_string(),

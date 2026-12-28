@@ -24,7 +24,7 @@ use keyless_core::{
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
-use super::handlers::site_of;
+use super::handlers::{Scope, site_of};
 use crate::{
     api::now_secs,
     items::{self, ItemDraft},
@@ -124,7 +124,7 @@ pub fn check(args: &Value) -> Result<Value, &'static str> {
 
 /// Passkeys for the page: `{itemId, credentialId, title, userName}`, only
 /// those in `allowCredentials` when the site lists some.
-pub async fn list(app: &AppHandle, args: &Value) -> Result<Value, &'static str> {
+pub async fn list(app: &AppHandle, args: &Value, scope: &Scope) -> Result<Value, &'static str> {
     let origin = args.get("origin").and_then(Value::as_str).ok_or("bad_request")?;
     let (_, host) = page(origin)?;
     let rp_id = rp_id(args, &host)?;
@@ -135,7 +135,7 @@ pub async fn list(app: &AppHandle, args: &Value) -> Result<Value, &'static str> 
     let mut found = Vec::new();
     for (id, cached) in &session.items {
         let o = &cached.overview;
-        if o.trashed_at.is_some() || o.archived {
+        if !scope.allows(&cached.vault_id) || o.trashed_at.is_some() || o.archived {
             continue;
         }
         let Ok((_, details)) = items::load_details(&state, session, id) else { continue };
@@ -154,8 +154,9 @@ pub async fn list(app: &AppHandle, args: &Value) -> Result<Value, &'static str> 
 }
 
 /// Creates a passkey, in item `itemId` (a login for the site) or in a new
-/// login. Refused when the site already has one of `excludeCredentials`.
-pub async fn create(app: &AppHandle, args: &Value) -> Result<Value, &'static str> {
+/// login, in the first vault this browser may use. Refused when the site
+/// already has one of `excludeCredentials`.
+pub async fn create(app: &AppHandle, args: &Value, scope: &Scope) -> Result<Value, &'static str> {
     let origin = args.get("origin").and_then(Value::as_str).ok_or("bad_request")?;
     let (origin, host) = page(origin)?;
     let rp_id = rp_id(args, &host)?;
@@ -174,7 +175,7 @@ pub async fn create(app: &AppHandle, args: &Value) -> Result<Value, &'static str
     // Existing passkeys the site excludes, and the item to save into.
     let excluded = ids(args, "excludeCredentials");
     if !excluded.is_empty() {
-        let existing = list(app, &json!({ "origin": origin, "rpId": rp_id })).await?;
+        let existing = list(app, &json!({ "origin": origin, "rpId": rp_id }), scope).await?;
         if existing.as_array().is_some_and(|l| l.iter().any(|p| p["credentialId"].as_str().is_some_and(|id| excluded.iter().any(|e| e == id)))) {
             return Err("exists");
         }
@@ -187,8 +188,7 @@ pub async fn create(app: &AppHandle, args: &Value) -> Result<Value, &'static str
     let item_id = text("itemId");
     if item_id.is_empty() {
         // A new login for the site.
-        let vaults = super::logins::vaults(app).await?;
-        let vault_id = vaults[0]["id"].as_str().ok_or("no_vault")?.to_string();
+        let vault_id = super::logins::target_vault(app, scope, None).await?;
         let title = if text("rpName").trim().is_empty() { rp_id.clone() } else { text("rpName") };
         let draft = ItemDraft {
             id: None,
@@ -252,7 +252,7 @@ pub async fn create(app: &AppHandle, args: &Value) -> Result<Value, &'static str
 }
 
 /// Signs in with the passkey `credentialId`.
-pub async fn get(app: &AppHandle, args: &Value) -> Result<Value, &'static str> {
+pub async fn get(app: &AppHandle, args: &Value, scope: &Scope) -> Result<Value, &'static str> {
     let origin = args.get("origin").and_then(Value::as_str).ok_or("bad_request")?;
     let (origin, host) = page(origin)?;
     let rp_id = rp_id(args, &host)?;
@@ -268,7 +268,7 @@ pub async fn get(app: &AppHandle, args: &Value) -> Result<Value, &'static str> {
         let session = guard.as_ref().ok_or("locked")?;
         let mut found = None;
         for (id, cached) in &session.items {
-            if cached.overview.trashed_at.is_some() || cached.overview.archived {
+            if !scope.allows(&cached.vault_id) || cached.overview.trashed_at.is_some() || cached.overview.archived {
                 continue;
             }
             let Ok((_, details)) = items::load_details(&state, session, id) else { continue };

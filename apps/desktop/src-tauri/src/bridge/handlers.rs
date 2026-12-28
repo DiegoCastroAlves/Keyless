@@ -25,7 +25,7 @@ const WAIT_STATUS: std::time::Duration = std::time::Duration::from_secs(50);
 
 /// The vaults this browser may use, chosen in its extension (`vaults` in
 /// each request); none chosen means all of them.
-struct Scope(Option<std::collections::HashSet<String>>);
+pub struct Scope(Option<std::collections::HashSet<String>>);
 
 impl Scope {
     fn of(args: &Value) -> Scope {
@@ -34,7 +34,7 @@ impl Scope {
         Scope((!ids.is_empty()).then_some(ids))
     }
 
-    fn allows(&self, vault_id: &str) -> bool {
+    pub fn allows(&self, vault_id: &str) -> bool {
         self.0.as_ref().is_none_or(|ids| ids.contains(vault_id))
     }
 
@@ -73,19 +73,22 @@ impl Scope {
 /// browser may use.
 pub async fn dispatch(app: &AppHandle, cmd: &str, args: &mut Value) -> Result<Value, &'static str> {
     let scope = Scope::of(args);
-    const BY_ID: [&str; 11] =
-        ["item_details", "credentials", "add_site", "copy", "form_details", "update_login", "set_totp", "item_view", "reveal", "save_attachment", "edit_item"];
+    const BY_ID: [&str; 12] = [
+        "item_details", "credentials", "add_site", "copy", "form_details", "update_login", "set_totp", "item_view", "reveal", "save_attachment", "edit_item",
+        "pin_login",
+    ];
     if BY_ID.contains(&cmd) {
         let id = args.get("id").and_then(Value::as_str).unwrap_or("");
         if !scope.allows_item(app, id).await {
             return Err("not_found");
         }
     }
-    // Items named in other ways: several at once, or the provider's login a
-    // "sign in with" login is linked to.
+    // Items named in other ways: several at once, the provider's login a
+    // "sign in with" login is linked to, or the login a passkey goes into.
     let others: Vec<String> = match cmd {
         "change_items" => args.get("ids").and_then(Value::as_array).map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
         "save_sign_in_with" => args.get("account").and_then(Value::as_str).filter(|a| !a.is_empty()).map(str::to_string).into_iter().collect(),
+        "passkey_create" => args.get("itemId").and_then(Value::as_str).filter(|i| !i.is_empty()).map(str::to_string).into_iter().collect(),
         _ => Vec::new(),
     };
     for id in &others {
@@ -93,15 +96,13 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: &mut Value) -> Result<Va
             return Err("not_found");
         }
     }
-    let mut result = dispatch_all(app, cmd, args).await?;
+    let mut result = dispatch_all(app, cmd, args, &scope).await?;
+    // Again for whatever lists items (most commands leave the other vaults
+    // out themselves).
     match cmd {
-        "match" | "search" | "passkey_list" | "vaults" | "ssh_public_keys" => {
+        "match" | "search" | "passkey_list" | "ssh_public_keys" | "site_alerts" => {
             if let Value::Array(list) = &mut result {
-                if cmd == "vaults" {
-                    list.retain(|v| v.get("id").and_then(Value::as_str).is_some_and(|id| scope.allows(id)));
-                } else {
-                    scope.filter(app, list).await;
-                }
+                scope.filter(app, list).await;
             }
         }
         "form_items" => {
@@ -122,7 +123,7 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: &mut Value) -> Result<Va
     Ok(result)
 }
 
-async fn dispatch_all(app: &AppHandle, cmd: &str, args: &mut Value) -> Result<Value, &'static str> {
+async fn dispatch_all(app: &AppHandle, cmd: &str, args: &mut Value, scope: &Scope) -> Result<Value, &'static str> {
     match cmd {
         "status" => status(app).await,
         "wait_status" => {
@@ -233,7 +234,7 @@ async fn dispatch_all(app: &AppHandle, cmd: &str, args: &mut Value) -> Result<Va
         }
         "match" => {
             let url = args.get("url").and_then(Value::as_str).ok_or("bad_request")?;
-            find(app, Query::Url(url), false, false, MAX_RESULTS).await
+            find(app, scope, Query::Url(url), false, false, MAX_RESULTS).await
         }
         "pin_login" => {
             // From the menu below a field: this login first on the page's
@@ -262,11 +263,11 @@ async fn dispatch_all(app: &AppHandle, cmd: &str, args: &mut Value) -> Result<Va
             let favorites = args.get("favorites").and_then(Value::as_bool).unwrap_or(false);
             let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
             let limit = args.get("limit").and_then(Value::as_u64).map_or(MAX_RESULTS, |n| (n as usize).clamp(1, MAX_LIST));
-            find(app, Query::Text(query), favorites, all, limit).await
+            find(app, scope, Query::Text(query), favorites, all, limit).await
         }
         "item_view" => {
             let id = args.get("id").and_then(Value::as_str).ok_or("bad_request")?;
-            super::items_view::view(app, id).await
+            super::items_view::view(app, id, scope).await
         }
         "reveal" => {
             // A secret the user asked to see in the popup: a field, or an
@@ -332,7 +333,7 @@ async fn dispatch_all(app: &AppHandle, cmd: &str, args: &mut Value) -> Result<Va
             let site = |key: &str| args.get(key).and_then(Value::as_str).and_then(|u| url::Url::parse(u).ok()).and_then(|u| u.host_str().map(|h| site_of(&h.to_ascii_lowercase()))).unwrap_or_default();
             Ok(Value::Bool(super::shared_sites::same_owner(&site("a"), &site("b"))))
         }
-        "vaults" => super::logins::vaults(app).await,
+        "vaults" => super::logins::vaults(app, scope).await,
         "all_vaults" => {
             // Every vault, for choosing the ones this browser uses.
             let state = app.state::<AppState>();
@@ -352,12 +353,12 @@ async fn dispatch_all(app: &AppHandle, cmd: &str, args: &mut Value) -> Result<Va
             let title = args.get("title").and_then(Value::as_str).unwrap_or("").to_string();
             let account = args.get("account").and_then(Value::as_str).filter(|a| !a.is_empty()).map(str::to_string);
             let vault = args.get("vaultId").and_then(Value::as_str).map(str::to_string);
-            super::logins::save_sign_in_with(app, &url, &provider, &title, account.as_deref(), vault.as_deref()).await
+            super::logins::save_sign_in_with(app, scope, &url, &provider, &title, account.as_deref(), vault.as_deref()).await
         }
         "check_secret" => {
             // Text the user copied on a page: an API key worth saving?
             let text = args.get("text").and_then(Value::as_str).ok_or("bad_request")?;
-            Ok(super::api_keys::check(app, text).await)
+            Ok(super::api_keys::check(app, scope, text).await)
         }
         "save_secret" => {
             let url = args.get("url").and_then(Value::as_str).ok_or("bad_request")?.to_string();
@@ -365,19 +366,19 @@ async fn dispatch_all(app: &AppHandle, cmd: &str, args: &mut Value) -> Result<Va
             let title = args.get("title").and_then(Value::as_str).unwrap_or("").to_string();
             let label = args.get("label").and_then(Value::as_str).unwrap_or("").to_string();
             let vault = args.get("vaultId").and_then(Value::as_str).map(str::to_string);
-            super::api_keys::save(app, &url, &text, &title, &label, vault.as_deref()).await
+            super::api_keys::save(app, scope, &url, &text, &title, &label, vault.as_deref()).await
         }
         "check_form" => {
             let kind = args.get("kind").and_then(Value::as_str).ok_or("bad_request")?.to_string();
             let values = args.get("values").cloned().ok_or("bad_request")?;
-            super::forms::check_typed(app, &kind, &values).await
+            super::forms::check_typed(app, scope, &kind, &values).await
         }
         "save_form" => {
             let kind = args.get("kind").and_then(Value::as_str).ok_or("bad_request")?.to_string();
             let values = args.get("values").cloned().ok_or("bad_request")?;
             let title = args.get("title").and_then(Value::as_str).unwrap_or("").to_string();
             let vault = args.get("vaultId").and_then(Value::as_str).map(str::to_string);
-            super::forms::save_typed(app, &kind, &values, &title, vault.as_deref()).await
+            super::forms::save_typed(app, scope, &kind, &values, &title, vault.as_deref()).await
         }
         "check_login" => {
             let url = args.get("url").and_then(Value::as_str).ok_or("bad_request")?.to_string();
@@ -385,14 +386,14 @@ async fn dispatch_all(app: &AppHandle, cmd: &str, args: &mut Value) -> Result<Va
             let password = take_secret(args, "password")?;
             // The current password of a change-password form, if any.
             let current = take_secret(args, "current").unwrap_or_default();
-            super::logins::check(app, &url, &username, &password, &current).await
+            super::logins::check(app, scope, &url, &username, &password, &current).await
         }
         "save_login" => {
             let password = take_secret(args, "password")?;
             let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or("").to_string();
             let url = args.get("url").and_then(Value::as_str).ok_or("bad_request")?.to_string();
             let vault = args.get("vaultId").and_then(Value::as_str).map(str::to_string);
-            super::logins::save_new(app, &url, &text("title"), &text("username"), password, vault.as_deref()).await
+            super::logins::save_new(app, scope, &url, &text("title"), &text("username"), password, vault.as_deref()).await
         }
         "update_login" => {
             let password = take_secret(args, "password")?;
@@ -438,9 +439,9 @@ async fn dispatch_all(app: &AppHandle, cmd: &str, args: &mut Value) -> Result<Va
         }
         // Passkeys, after the user chose in the extension's window.
         "passkey_check" => super::passkeys::check(args),
-        "passkey_list" => super::passkeys::list(app, args).await,
-        "passkey_create" => super::passkeys::create(app, args).await,
-        "passkey_get" => super::passkeys::get(app, args).await,
+        "passkey_list" => super::passkeys::list(app, args, scope).await,
+        "passkey_create" => super::passkeys::create(app, args, scope).await,
+        "passkey_get" => super::passkeys::get(app, args, scope).await,
         "remember_generated" => {
             // A suggested password was filled into a page: kept in the
             // generator history, with the page's site.
@@ -497,7 +498,7 @@ async fn dispatch_all(app: &AppHandle, cmd: &str, args: &mut Value) -> Result<Va
             // be pretending to be one of them).
             let url = args.get("url").and_then(Value::as_str).ok_or("bad_request")?.to_string();
             let password = take_secret(args, "password")?;
-            password_owner(app, &url, &password).await
+            password_owner(app, scope, &url, &password).await
         }
         "add_site" => {
             // The page's site, added to a login the user just filled there
@@ -653,7 +654,7 @@ fn is_fillable(category: Category) -> bool {
     )
 }
 
-async fn find(app: &AppHandle, query: Query<'_>, favorites: bool, all: bool, limit: usize) -> Result<Value, &'static str> {
+async fn find(app: &AppHandle, scope: &Scope, query: Query<'_>, favorites: bool, all: bool, limit: usize) -> Result<Value, &'static str> {
     let state = app.state::<AppState>();
     let guard = state.session.lock().await;
     let session = guard.as_ref().ok_or("locked")?;
@@ -677,7 +678,7 @@ async fn find(app: &AppHandle, query: Query<'_>, favorites: bool, all: bool, lim
     let mut results: Vec<(Rank, Value)> = Vec::new();
     for (id, item) in &session.items {
         let o = &item.overview;
-        if o.trashed_at.is_some() || o.archived || !(all || is_fillable(o.category)) || (favorites && !o.favorite) {
+        if !scope.allows(&item.vault_id) || o.trashed_at.is_some() || o.archived || !(all || is_fillable(o.category)) || (favorites && !o.favorite) {
             continue;
         }
         let score = match &page {
@@ -745,7 +746,8 @@ async fn find(app: &AppHandle, query: Query<'_>, favorites: bool, all: bool, lim
         let Ok((_, details)) = crate::items::load_details(&state, session, &id) else { continue };
         let Some(field) = details.all_fields().find(|f| f.kind == FieldKind::SignInWith && !f.value.is_empty()) else { continue };
         login["signInWith"] = json!(field.value);
-        let account = session.items.get(&field.extra.link).map(|linked| linked.overview.subtitle.clone()).unwrap_or_default();
+        let linked = session.items.get(&field.extra.link).filter(|linked| scope.allows(&linked.vault_id));
+        let account = linked.map(|linked| linked.overview.subtitle.clone()).unwrap_or_default();
         if !account.is_empty() {
             login["providerAccount"] = json!(account);
         }
@@ -832,7 +834,7 @@ async fn ssh_public_keys(app: &AppHandle) -> Result<Value, &'static str> {
 
 /// The logins whose password is `password`: none matched for this page
 /// (`matched` false) means it is another site's password.
-async fn password_owner(app: &AppHandle, url: &str, password: &str) -> Result<Value, &'static str> {
+async fn password_owner(app: &AppHandle, scope: &Scope, url: &str, password: &str) -> Result<Value, &'static str> {
     let state = app.state::<AppState>();
     let guard = state.session.lock().await;
     let session = guard.as_ref().ok_or("locked")?;
@@ -841,7 +843,7 @@ async fn password_owner(app: &AppHandle, url: &str, password: &str) -> Result<Va
     let mut logins = Vec::new();
     for (id, item) in &session.items {
         let o = &item.overview;
-        if o.trashed_at.is_some() || !is_fillable(o.category) {
+        if !scope.allows(&item.vault_id) || o.trashed_at.is_some() || !is_fillable(o.category) {
             continue;
         }
         let Ok((_, details)) = crate::items::load_details(&state, session, id) else { continue };
@@ -916,6 +918,15 @@ mod tests {
 
     fn url(href: &str) -> ItemUrl {
         ItemUrl { href: href.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn vaults_a_browser_may_use() {
+        let all = Scope::of(&json!({}));
+        assert!(all.allows("work") && all.allows("home"));
+        assert!(Scope::of(&json!({ "vaults": [] })).allows("work"));
+        let one = Scope::of(&json!({ "vaults": ["home"] }));
+        assert!(one.allows("home") && !one.allows("work"));
     }
 
     #[test]

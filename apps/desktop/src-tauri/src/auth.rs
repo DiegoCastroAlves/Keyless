@@ -1,6 +1,6 @@
 //! Account flows: create, sign in, unlock, lock, sign out, change password.
 
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use keyless_core::{
     account::{AccountBundle, UnlockedAccount, create_account as create_keys, rewrap_account, unlock_account},
@@ -24,6 +24,8 @@ use crate::{
 
 const PENDING_EMAIL: &str = "pending_email";
 pub const MIN_MASTER_PASSWORD_CHARS: usize = 10;
+/// How long the Emergency Kit can copy the Secret Key after it was shown.
+const SECRET_KEY_SHOWN_FOR: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -138,6 +140,7 @@ pub async fn create_account(app: &AppHandle, email: &str, master_password: Zeroi
     let confirmation_required = match outcome {
         SignUpOutcome::Session(auth) => {
             complete_sign_in(app, &email, kdf, keys, auth).await?;
+            secret_key_shown(&state);
             false
         }
         SignUpOutcome::ConfirmationRequired => true,
@@ -467,22 +470,7 @@ pub async fn set_system_unlock(app: &AppHandle, enabled: bool, master_password: 
 /// Asks for the master password again before a sensitive action (throttled
 /// like unlocking).
 pub async fn confirm_master_password(state: &AppState, master_password: Zeroizing<String>) -> AppResult<()> {
-    if state.session.lock().await.is_none() {
-        return Err(AppError::Locked);
-    }
-    let _busy = state.begin_unlock()?;
-    match verify_master_password(state, master_password).await {
-        Ok(_) => {
-            state.record_unlock_result(true);
-            Ok(())
-        }
-        Err(err) => {
-            if matches!(err, AppError::WrongPassword) {
-                state.record_unlock_result(false);
-            }
-            Err(err)
-        }
-    }
+    check_master_password(state, master_password).await.map(|_| ())
 }
 
 /// Re-authenticates with the server when the stored session expired, with
@@ -526,9 +514,10 @@ pub async fn lock_for(app: &AppHandle, reason: LockReason) {
     } else {
         system_unlock::forget(&state);
     }
-    state.clipboard.clear_now();
+    crate::clipboard::clear(app);
     *state.pending_import.lock().unwrap_or_else(|e| e.into_inner()) = None;
     crate::recovery::forget(&state);
+    secret_key_hidden(&state);
     crate::auto_type::forget();
     crate::item_windows::close_all(app);
     if was_unlocked {
@@ -576,17 +565,35 @@ pub async fn sign_out(app: &AppHandle) -> AppResult<()> {
     store.wipe_account_data()?;
     store.delete_setting(PENDING_EMAIL)?;
     drop(store);
-    state.clipboard.clear_now();
+    crate::clipboard::clear(app);
     *state.pending_import.lock().unwrap_or_else(|e| e.into_inner()) = None;
     crate::recovery::forget(&state);
+    secret_key_hidden(&state);
     crate::item_windows::close_all(app);
     state.set_sync_status(SyncStatus::default());
     let _ = app.emit(EVENT_LOCKED, ());
     Ok(())
 }
 
-/// Verifies the master password against the local account keys.
-pub(crate) async fn verify_master_password(state: &AppState, master_password: Zeroizing<String>) -> AppResult<(LocalAccount, AccountKeys, SecretKey)> {
+/// The keys the master password opens, asked for again while unlocked:
+/// throttled like unlocking (one attempt at a time, wrong ones counted).
+pub(crate) async fn check_master_password(state: &AppState, master_password: Zeroizing<String>) -> AppResult<(LocalAccount, AccountKeys, SecretKey)> {
+    if state.session.lock().await.is_none() {
+        return Err(AppError::Locked);
+    }
+    let _busy = state.begin_unlock()?;
+    let checked = verify_master_password(state, master_password).await;
+    match &checked {
+        Ok(_) => state.record_unlock_result(true),
+        Err(AppError::WrongPassword) => state.record_unlock_result(false),
+        Err(_) => {}
+    }
+    checked
+}
+
+/// Verifies the master password against the local account keys. Not
+/// throttled: use `check_master_password` for one the user typed.
+async fn verify_master_password(state: &AppState, master_password: Zeroizing<String>) -> AppResult<(LocalAccount, AccountKeys, SecretKey)> {
     let local = state.store().account()?.ok_or(AppError::NoAccount)?;
     let secret_key = state.secrets.load_secret_key(&local.email)?.ok_or(AppError::NoAccount)?;
     let (keys, secret_key) = derive(master_password, secret_key, local.bundle.kdf.clone()).await?;
@@ -597,30 +604,39 @@ pub(crate) async fn verify_master_password(state: &AppState, master_password: Ze
 /// Shows the Secret Key after re-entering the master password (throttled
 /// like unlocking).
 pub async fn reveal_secret_key(state: &AppState, master_password: Zeroizing<String>) -> AppResult<String> {
-    if state.session.lock().await.is_none() {
-        return Err(AppError::Locked);
-    }
-    let _busy = state.begin_unlock()?;
-    match verify_master_password(state, master_password).await {
-        Ok((_, _, key)) => {
-            state.record_unlock_result(true);
-            Ok(key.to_display().to_string())
-        }
-        Err(err) => {
-            if matches!(err, AppError::WrongPassword) {
-                state.record_unlock_result(false);
-            }
-            Err(err)
-        }
-    }
+    let (_, _, key) = check_master_password(state, master_password).await?;
+    secret_key_shown(state);
+    Ok(key.to_display().to_string())
 }
 
-/// Copies the Secret Key of this device's account (or of an account waiting
-/// for email confirmation) with the protected clipboard. Used by the
-/// Emergency Kit right after sign-up, before there is a session.
+/// The Secret Key is on the screen: its Emergency Kit may copy it, for a
+/// while.
+fn secret_key_shown(state: &AppState) {
+    *state.secret_key_shown.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
+fn secret_key_hidden(state: &AppState) {
+    *state.secret_key_shown.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Whether the Emergency Kit may copy the Secret Key: one just shown (with
+/// the master password, or as the account was made), or that of an account
+/// still waiting for its email confirmation (there is nothing to unlock).
+fn may_copy_secret_key(has_account: bool, shown_for: Option<Duration>) -> bool {
+    !has_account || shown_for.is_some_and(|shown| shown < SECRET_KEY_SHOWN_FOR)
+}
+
+/// The Secret Key of this device's account (or of an account waiting for
+/// email confirmation), for the Emergency Kit on the screen to copy with the
+/// protected clipboard.
 pub fn secret_key_for_kit(state: &AppState) -> AppResult<Zeroizing<String>> {
+    let shown_for = state.secret_key_shown.lock().unwrap_or_else(|e| e.into_inner()).map(|at| at.elapsed());
     let store = state.store();
-    let email = match store.account()? {
+    let account = store.account()?;
+    if !may_copy_secret_key(account.is_some(), shown_for) {
+        return Err(AppError::Invalid(Msg::new("secret_key_hidden")));
+    }
+    let email = match account {
         Some(account) => account.email,
         None => store.setting::<String>(PENDING_EMAIL)?.ok_or(AppError::NoAccount)?,
     };
@@ -633,7 +649,7 @@ pub async fn change_master_password(app: &AppHandle, current: Zeroizing<String>,
     let state = app.state::<AppState>();
     let email = state.store().account()?.map(|a| a.email).unwrap_or_default();
     validate_new_master_password(&new, &email)?;
-    let (local, current_keys, secret_key) = verify_master_password(&state, current).await?;
+    let (local, current_keys, secret_key) = check_master_password(&state, current).await?;
     let account = unlock_account(&local.bundle, &current_keys.kek, &local.user_id)?;
     let kdf = KdfParams::recommended();
     let (new_keys, _) = derive(new, secret_key, kdf.clone()).await?;
@@ -682,21 +698,7 @@ async fn commit_new_keys(state: &AppState, token: &str, user_id: &str, new_bundl
 /// Kit, or a setup code from this device). Returns the new key.
 pub async fn change_secret_key(app: &AppHandle, master_password: Zeroizing<String>) -> AppResult<String> {
     let state = app.state::<AppState>();
-    let (local, current_keys, _) = {
-        let _busy = state.begin_unlock()?;
-        match verify_master_password(&state, master_password.clone()).await {
-            Ok(verified) => {
-                state.record_unlock_result(true);
-                verified
-            }
-            Err(err) => {
-                if matches!(err, AppError::WrongPassword) {
-                    state.record_unlock_result(false);
-                }
-                return Err(err);
-            }
-        }
-    };
+    let (local, current_keys, _) = check_master_password(&state, master_password.clone()).await?;
     let account = unlock_account(&local.bundle, &current_keys.kek, &local.user_id)?;
     let kdf = KdfParams::recommended();
     let (new_keys, new_secret_key) = derive(master_password, SecretKey::generate()?, kdf.clone()).await?;
@@ -718,6 +720,7 @@ pub async fn change_secret_key(app: &AppHandle, master_password: Zeroizing<Strin
     if let Err(err) = state.api.sign_out_others(&token).await {
         log::warn!("could not sign the other devices out: {err}");
     }
+    secret_key_shown(&state);
     Ok(new_secret_key.to_display().to_string())
 }
 
@@ -769,7 +772,7 @@ pub async fn sync_email(app: &AppHandle) -> AppResult<Option<String>> {
 /// again) and signs this device out.
 pub async fn delete_account(app: &AppHandle, master_password: Zeroizing<String>) -> AppResult<()> {
     let state = app.state::<AppState>();
-    verify_master_password(&state, master_password).await?;
+    check_master_password(&state, master_password).await?;
     let (_, token) = sync::ensure_token(&state).await?;
     state.api.delete_account(&token).await?;
     sign_out(app).await
@@ -810,4 +813,18 @@ pub async fn cancel_account_deletion(state: &AppState) -> AppResult<()> {
 pub async fn resend_confirmation(state: &AppState, email: &str) -> AppResult<()> {
     let email = normalize_email(email)?;
     state.api.resend_confirmation(&email).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_secret_key_is_copied_only_while_shown() {
+        // An account waiting for its email confirmation.
+        assert!(may_copy_secret_key(false, None));
+        assert!(!may_copy_secret_key(true, None));
+        assert!(may_copy_secret_key(true, Some(Duration::from_secs(60))));
+        assert!(!may_copy_secret_key(true, Some(SECRET_KEY_SHOWN_FOR)));
+    }
 }

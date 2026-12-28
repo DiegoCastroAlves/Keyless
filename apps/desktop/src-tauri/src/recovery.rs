@@ -69,7 +69,7 @@ pub async fn status(state: &AppState) -> AppResult<Option<String>> {
 /// Returns it to be shown; it stays available for copying until hidden.
 pub async fn create(app: &AppHandle, master_password: Zeroizing<String>) -> AppResult<Zeroizing<String>> {
     let state = app.state::<AppState>();
-    let (local, keys, _) = auth::verify_master_password(&state, master_password).await?;
+    let (local, keys, _) = auth::check_master_password(&state, master_password).await?;
     let account = unlock_account(&local.bundle, &keys.kek, &local.user_id)?;
     let key = RecoveryKey::generate()?;
     let enc_user_key = key.wrap_user_key(&account, &local.user_id)?;
@@ -82,7 +82,7 @@ pub async fn create(app: &AppHandle, master_password: Zeroizing<String>) -> AppR
 
 pub async fn remove(app: &AppHandle, master_password: Zeroizing<String>) -> AppResult<()> {
     let state = app.state::<AppState>();
-    auth::verify_master_password(&state, master_password).await?;
+    auth::check_master_password(&state, master_password).await?;
     let (_, token) = sync::ensure_token(&state).await?;
     state.api.remove_recovery_key(&token).await?;
     // "Never ask for the master password" needed the recovery key.

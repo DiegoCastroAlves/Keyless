@@ -208,6 +208,7 @@ pub fn run() {
                 pending_import: Mutex::new(None),
                 pending_recovery: Mutex::new(None),
                 shown_recovery_key: Mutex::new(None),
+                secret_key_shown: Mutex::new(None),
                 update: Mutex::new(None),
                 update_busy: std::sync::atomic::AtomicBool::new(false),
                 kept_keys: Mutex::new(None),
@@ -321,7 +322,7 @@ pub fn run() {
             }
             tauri::WindowEvent::Destroyed if window.label() == main_window::LABEL => {
                 let app = window.app_handle();
-                app.state::<AppState>().clipboard.clear_now();
+                app.state::<AppState>().clipboard.clear_before_quitting();
                 app.exit(0);
             }
             _ => {}

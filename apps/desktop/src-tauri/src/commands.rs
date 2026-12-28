@@ -105,8 +105,8 @@ pub async fn reveal_secret_key(state: State<'_, AppState>, master_password: Stri
     auth::reveal_secret_key(&state, Zeroizing::new(master_password)).await
 }
 
-/// Copies the Secret Key for the Emergency Kit (works before the first
-/// sign-in, e.g. while waiting for email confirmation).
+/// Copies the Secret Key for the Emergency Kit on the screen: just shown with
+/// the master password, or of an account waiting for email confirmation.
 #[tauri::command]
 pub fn copy_secret_key(app: AppHandle, state: State<'_, AppState>) -> AppResult<CopyResult> {
     let key = auth::secret_key_for_kit(&state)?;

@@ -63,37 +63,118 @@ impl ClipboardGuard {
     }
 
     /// Clears the clipboard if it still contains what copy `generation` put
-    /// there.
-    pub fn clear_if(&self, generation: u64) {
+    /// there. False when that has to be tried again: the clipboard could not
+    /// be read or cleared (another program was using it).
+    pub fn clear_if(&self, generation: u64) -> bool {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.generation != generation {
-            return;
-        }
-        Self::clear_locked(&mut inner);
+        inner.generation != generation || Self::clear_locked(&mut inner)
     }
 
-    /// Clears the clipboard if it still contains anything Keyless copied.
-    pub fn clear_now(&self) {
+    /// Clears the clipboard if it still contains anything Keyless copied,
+    /// before Keyless quits: a few tries, as there is no later.
+    pub fn clear_before_quitting(&self) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        Self::clear_locked(&mut inner);
+        for _ in 0..5 {
+            if Self::clear_locked(&mut inner) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
-    fn clear_locked(inner: &mut Inner) {
-        let Some(last) = inner.last.take() else { return };
-        let Some(clipboard) = inner.clipboard.as_mut() else { return };
-        let current = clipboard.get_text().ok().map(Zeroizing::new);
-        if current.as_deref().map(|c| c.as_str()) == Some(last.as_str()) {
-            let _ = clipboard.clear();
+    fn generation(&self) -> u64 {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).generation
+    }
+
+    /// What was copied is only forgotten once it is gone from the clipboard.
+    fn clear_locked(inner: &mut Inner) -> bool {
+        let (Some(last), Some(clipboard)) = (inner.last.as_ref(), inner.clipboard.as_mut()) else { return true };
+        let done = match holds(clipboard.get_text().map(Zeroizing::new), last) {
+            Some(true) => clipboard.clear().is_ok(),
+            Some(false) => true,
+            None => false,
+        };
+        if done {
+            inner.last = None;
         }
+        done
     }
 }
 
+/// Whether the clipboard, as just read, holds `last`. `None`: it could not
+/// be read.
+fn holds(current: Result<Zeroizing<String>, arboard::Error>, last: &str) -> Option<bool> {
+    match current {
+        Ok(current) => Some(current.as_str() == last),
+        // Empty, or something else than text: copied afterwards.
+        Err(arboard::Error::ContentNotAvailable) => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// Clears what copy `generation` put in the clipboard, `after` that long;
+/// again for a minute if it cannot be cleared then.
 pub fn schedule_clear(app: tauri::AppHandle, generation: u64, after: Duration) {
+    use tauri::Manager;
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(after).await;
-        use tauri::Manager;
-        if let Some(state) = app.try_state::<crate::state::AppState>() {
-            state.clipboard.clear_if(generation);
+        for _ in 0..30 {
+            if app.try_state::<crate::state::AppState>().is_none_or(|state| state.clipboard.clear_if(generation)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
+        log::warn!("could not clear the clipboard");
     });
+}
+
+/// Clears whatever Keyless copied, now (or as soon as it can).
+pub fn clear(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let clipboard = &app.state::<crate::state::AppState>().clipboard;
+    let generation = clipboard.generation();
+    if !clipboard.clear_if(generation) {
+        schedule_clear(app.clone(), generation, Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_a_failed_read_from_something_else_copied() {
+        let text = |text: &str| Ok(Zeroizing::new(text.to_string()));
+        assert_eq!(holds(text("secret"), "secret"), Some(true));
+        assert_eq!(holds(text("other"), "secret"), Some(false));
+        assert_eq!(holds(Err(arboard::Error::ContentNotAvailable), "secret"), Some(false));
+        // Tried again.
+        assert_eq!(holds(Err(arboard::Error::ClipboardOccupied), "secret"), None);
+    }
+
+    /// On an X server of its own, as it changes the clipboard:
+    /// `env -u WAYLAND_DISPLAY xvfb-run -a cargo test clears_only -- --ignored`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "changes the clipboard"]
+    fn clears_only_what_it_copied() {
+        let copy = |guard: &ClipboardGuard, text: &str| guard.copy(Zeroizing::new(text.into()), true).unwrap();
+        let guard = ClipboardGuard::default();
+        let mut other = arboard::Clipboard::new().unwrap();
+
+        let old = copy(&guard, "first");
+        let new = copy(&guard, "second");
+        // The first copy's time is up: the second stays.
+        assert!(guard.clear_if(old));
+        assert_eq!(other.get_text().unwrap(), "second");
+        assert!(guard.clear_if(new));
+        assert!(other.get_text().is_err());
+
+        // Something the user copied since.
+        copy(&guard, "third");
+        other.set_text("the user's").unwrap();
+        guard.clear_before_quitting();
+        assert_eq!(other.get_text().unwrap(), "the user's");
+        assert!(guard.inner.lock().unwrap().last.is_none());
+    }
 }

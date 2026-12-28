@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
 use zeroize::Zeroizing;
 
+use super::handlers::Scope;
 use crate::{api::now_secs, error::AppError, items, state::AppState, sync::EVENT_ITEMS_CHANGED};
 
 fn not_found(err: AppError) -> &'static str {
@@ -23,7 +24,7 @@ fn not_found(err: AppError) -> &'static str {
 
 /// What the popup shows of a field: its value unless it is secret (a
 /// one-time password shows its current code instead).
-fn field_view(session_items: &std::collections::HashMap<String, crate::state::CachedItem>, field: &Field, now: u64) -> Value {
+fn field_view(session_items: &std::collections::HashMap<String, crate::state::CachedItem>, scope: &Scope, field: &Field, now: u64) -> Value {
     let secret = field.kind.is_secret();
     let mut view = json!({
         "id": field.id,
@@ -49,14 +50,14 @@ fn field_view(session_items: &std::collections::HashMap<String, crate::state::Ca
     }
     // A related item, or the login a "sign in with" account uses.
     let linked = if field.kind == FieldKind::Reference { field.value.as_str() } else { field.extra.link.as_str() };
-    if let Some(item) = session_items.get(linked).filter(|i| i.overview.trashed_at.is_none()) {
+    if let Some(item) = session_items.get(linked).filter(|i| i.overview.trashed_at.is_none() && scope.allows(&i.vault_id)) {
         view["link"] = json!({ "id": linked, "title": item.overview.title, "subtitle": item.overview.subtitle });
     }
     view
 }
 
 /// The item as the popup shows it.
-pub async fn view(app: &AppHandle, id: &str) -> Result<Value, &'static str> {
+pub async fn view(app: &AppHandle, id: &str, scope: &Scope) -> Result<Value, &'static str> {
     let state = app.state::<AppState>();
     let guard = state.session.lock().await;
     let session = guard.as_ref().ok_or("locked")?;
@@ -68,9 +69,9 @@ pub async fn view(app: &AppHandle, id: &str) -> Result<Value, &'static str> {
     let (local, details) = items::load_details(&state, session, id).map_err(not_found)?;
     let can_edit = session.vault(&local.vault_id).is_ok_and(|v| v.can_write());
     let now = now_secs().max(0) as u64;
-    let mut sections = vec![json!({ "title": "", "fields": details.fields.iter().map(|f| field_view(&session.items, f, now)).collect::<Vec<_>>() })];
+    let mut sections = vec![json!({ "title": "", "fields": details.fields.iter().map(|f| field_view(&session.items, scope, f, now)).collect::<Vec<_>>() })];
     for section in &details.sections {
-        sections.push(json!({ "title": section.title, "fields": section.fields.iter().map(|f| field_view(&session.items, f, now)).collect::<Vec<_>>() }));
+        sections.push(json!({ "title": section.title, "fields": section.fields.iter().map(|f| field_view(&session.items, scope, f, now)).collect::<Vec<_>>() }));
     }
     let vault = session.vaults.get(&cached.vault_id).map(|v| v.meta.name.clone()).unwrap_or_default();
     Ok(json!({

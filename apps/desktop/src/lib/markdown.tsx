@@ -223,7 +223,7 @@ function renderInline(text: string, options: MarkdownOptions): ReactNode {
       );
     } else if (match[2]) {
       const [, alt, src] = token.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/)!;
-      const image = SAFE_LINK.test(src) ? null : options.image?.(decodeURIComponent(src), alt);
+      const image = SAFE_LINK.test(src) ? null : options.image?.(decoded(src), alt);
       out.push(image ? <Fragment key={k}>{image}</Fragment> : <LinkText key={k} href={src} label={alt || src} options={options} />);
     } else if (match[3]) {
       const [, label, href] = token.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/)!;
@@ -240,6 +240,16 @@ function renderInline(text: string, options: MarkdownOptions): ReactNode {
     }
   }
   return out;
+}
+
+/** A name as written in a link: "%20" is a space, but a name may have a "%"
+ * of its own. */
+function decoded(name: string): string {
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
 }
 
 function LinkText({ href, label, options }: { href: string; label: ReactNode; options: MarkdownOptions }) {

@@ -188,7 +188,7 @@ pub fn lock_now(app: &AppHandle) {
 
 /// Quits for real (from the tray), clearing a copied secret first.
 pub fn quit(app: &AppHandle) {
-    app.state::<AppState>().clipboard.clear_now();
+    app.state::<AppState>().clipboard.clear_before_quitting();
     app.exit(0);
 }
 

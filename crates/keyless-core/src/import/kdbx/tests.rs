@@ -265,4 +265,34 @@ fn key_files() {
     let v1 = format!("<KeyFile><Meta><Version>1.00</Version></Meta><Key><Data>{}</Data></Key></KeyFile>", STANDARD.encode([9u8; 32]));
     assert_eq!(key_file_key(v1.as_bytes()).as_ref(), &[9u8; 32]);
     assert_eq!(key_file_key(b"anything").as_ref(), Sha256::digest(b"anything").as_slice());
+    // 64 bytes that are not hexadecimal digits: letters of two and three
+    // bytes, or signs a number may have.
+    for text in ["x\u{e9}".repeat(21) + "x", "\u{65e5}".repeat(21) + "x", "+f".repeat(32)] {
+        assert_eq!(text.len(), 64);
+        assert_eq!(key_file_key(text.as_bytes()).as_ref(), Sha256::digest(text.as_bytes()).as_slice());
+    }
+    let v2 = "<KeyFile><Meta><Version>2.0</Version></Meta><Key><Data>x\u{e9}y</Data></Key></KeyFile>";
+    assert_eq!(key_file_key(v2.as_bytes()).as_ref(), Sha256::digest(v2.as_bytes()).as_slice());
+}
+
+#[test]
+fn argon2_limits() {
+    let (mib, gib) = (1024u64, 1024 * 1024u64);
+    // KeePass's and KeePassXC's defaults, and strong ones.
+    for (memory, iterations, parallelism) in [(64 * mib, 2, 2), (64 * mib, 200, 4), (256 * mib, 30, 8), (gib, 2, 4), (gib, 20, 16), (2 * gib, 10, 4), (mib, 10_000, 1)] {
+        assert!(argon2_within_limits(memory, iterations, parallelism), "{memory} {iterations}");
+    }
+    for (memory, iterations, parallelism) in [(4 * gib, 1, 1), (2 * gib, 100_000, 1), (gib, 1000, 4), (mib, 1_000_000, 1), (u64::MAX / 1024, u64::MAX, 1), (mib, 2, 1000)] {
+        assert!(!argon2_within_limits(memory, iterations, parallelism), "{memory} {iterations}");
+    }
+    // Refused before anything runs.
+    let kdf = [
+        ("$UUID", KDF_ARGON2ID.to_vec()),
+        ("M", (4u64 << 30).to_le_bytes().to_vec()),
+        ("I", 50u64.to_le_bytes().to_vec()),
+        ("P", 1u32.to_le_bytes().to_vec()),
+        ("S", vec![2; 32]),
+    ];
+    let kdf = kdf.into_iter().map(|(key, value)| (key.to_string(), value)).collect();
+    assert!(matches!(derive(&kdf, &[0; 32]), Err(Error::UnsafeKdfParams)));
 }

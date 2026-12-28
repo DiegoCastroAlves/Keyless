@@ -89,6 +89,11 @@ export function SshApprove() {
         </div>
       </div>
       <p className="mt-4 text-[13px] text-muted">{purpose}</p>
+      {request.origin !== "local" && (
+        <p className="mt-3 rounded-lg bg-warning-soft px-3 py-2 text-xs leading-relaxed text-warning">
+          {t(request.origin === "remote" ? "sshApprove.remote" : "sshApprove.unclear", { program: request.program })}
+        </p>
+      )}
       <div className="mt-3 flex items-center gap-3 rounded-xl border border-line bg-panel-2 px-3 py-2.5">
         <KeyRound className="size-4 shrink-0 text-subtle" />
         <div className="min-w-0">

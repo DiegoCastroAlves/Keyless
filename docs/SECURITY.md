@@ -304,7 +304,9 @@ attachments a vault has and their sizes (not their names or contents).
   only when the user explicitly reveals or edits them. Copying happens in Rust.
 - Copied secrets are marked so clipboard managers don't keep them
   (`x-kde-passwordManagerHint` on Linux, excluded from history and cloud
-  clipboard on Windows) and are cleared after a configurable delay.
+  clipboard on Windows) and are cleared after a configurable delay. If the
+  clipboard cannot be read or cleared then (another program is using it),
+  Keyless tries again for a minute.
 - Auto-lock after inactivity, on system sleep and on screen lock. Locking drops
   every key from memory (keys are zeroized on drop), and wipes the decrypted
   item overviews (titles, usernames, websites, tags) and vault names.
@@ -315,6 +317,11 @@ attachments a vault has and their sizes (not their names or contents).
   telling, only Keyless's own use counts again. The auto-lock can be turned
   off ("never"), and closing the main window can lock. Item windows close
   when Keyless locks.
+- Before the computer sleeps, Keyless locks first: on Linux it holds a logind
+  delay inhibitor until it has locked, and on Windows the suspend notification
+  waits for the lock (up to 1.8 seconds). The screen lock is noticed through
+  logind, `org.freedesktop.ScreenSaver` and `org.gnome.ScreenSaver` on Linux.
+  If a bus is missing or goes away, Keyless keeps trying again.
 - Keys (the user key, vault keys, the account's private key and the keys
   derived from them) each live on a 4 KiB memory page of their own, locked
   in RAM (mlock / VirtualLock), so they are never written to a swap or page
@@ -322,8 +329,13 @@ attachments a vault has and their sizes (not their names or contents).
   system refuses to lock more memory, keys still work, just unlocked.
 - Messages to and from the browser extension (which carry passwords, card
   numbers and codes) are wiped from memory once handled.
-- Unlock attempts are throttled (exponential back-off after 5 failures,
-  persisted across restarts, one attempt at a time).
+- Every check of the master password is throttled together (exponential
+  back-off after 5 failures, persisted across restarts, one attempt at a
+  time): unlocking, showing or changing the Secret Key, changing the master
+  password, making or removing the recovery key, and deleting the account.
+- The Emergency Kit can copy the Secret Key only for 15 minutes after it was
+  shown, until Keyless locks, or while a new account waits for its email
+  confirmation.
 - Showing the Secret Key, changing the master password, exporting a backup and
   deleting the account always require the master password.
 - A backup (`.keyless`) is a zip archive: the items, encrypted with a key
@@ -355,7 +367,9 @@ attachments a vault has and their sizes (not their names or contents).
   JSON (PBKDF2 or Argon2id, its HMAC checked before AES-CBC) and KeePass
   databases (KDBX 3.1 and 4, password and/or key file; the header HMAC or
   the stream start bytes tell a wrong key). Their key derivation parameters
-  are bounded before use, sizes are capped (files, decompressed data), and
+  are bounded before use (a KeePass file that asks for more than 2 GiB of
+  memory, or for work that would take minutes, is refused), sizes are capped
+  (files, decompressed data), and
   nothing from an import is written until the user confirms; the imported
   items are then encrypted like any other. Links between imported items
   (related items, "sign in with" accounts) are kept by giving each item its
@@ -462,9 +476,13 @@ attachments a vault has and their sizes (not their names or contents).
   types a login's username and password into the window that had the focus
   before Quick Access opened: SendInput on Windows, XTest on X11, and on
   Wayland the desktop's RemoteDesktop portal, which asks the user first; that
-  permission is kept in memory only and ends when Keyless locks. Keyless
-  refuses to type when the window that would get the keys is one of its own.
-  Like any typed text, the target app sees the password; the user picks the
+  permission is kept in memory only and ends when Keyless locks. On
+  Windows and X11 Keyless refuses to type into its own windows, and checks
+  before each key that the same window is still in front, stopping if not (a
+  key already on its way can still arrive). Wayland does not tell Keyless
+  which window has the focus, so there it can do neither: the keys go to
+  whatever window has the focus. A username or password with control
+  characters (a line break would press Enter) is not typed. Like any typed text, the target app sees the password; the user picks the
   login and the moment.
 - **The fill shortcut** tells the paired browser extensions through their
   status long poll (a counter and a time, nothing else); only an extension
@@ -499,6 +517,13 @@ SSH keys kept in items; private keys never leave Keyless.
   typing in a terminal cannot approve, and "Allow" works only once a request
   has been on screen for a moment, so a double click or a click meant for
   something else cannot approve the next one.
+- With agent forwarding (`ssh -A`), a server the user is connected to can ask
+  for signatures. OpenSSH 8.9 and later tells the agent
+  (`session-bind@openssh.com`, whose signature is checked): the window then
+  says that a server is asking, and such a request is asked every time, never
+  remembered nor allowed by what was remembered for the local program. When
+  Keyless cannot tell, it says so and asks every time too. An older local
+  OpenSSH forwarding to a newer server cannot be told apart.
 - RSA signatures with SHA-1 (`ssh-rsa`) are refused; only rsa-sha2-256/512,
   Ed25519 and ECDSA.
 - The program name comes from the operating system and can be chosen by a
@@ -988,8 +1013,10 @@ or a password it suggested.
 - **Vaults per browser.** The user can choose which vaults a browser uses.
   The extension sends that list with each request and the app leaves the
   other vaults out of every answer (matches, searches, cards and
-  identities, passkeys, save choices) and refuses requests for their items
-  by id.
+  identities, passkeys, alerts, save choices, and whether something is
+  already saved), saves new items only in the chosen vaults, and refuses
+  requests for their items by id. The names of all vaults are still sent,
+  for choosing them.
 - **Asking before filling.** A login on a page without encryption (`http`,
   except this computer) is filled only after the user confirms, from the
   popup or the menu; the keyboard shortcut opens the popup instead. A login

@@ -6,7 +6,10 @@ use keyless_core::item::{Category, Field, FieldKind, FieldPurpose, new_field_id}
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
-use super::logins::{origin, page_host, suggested_title, target_vault};
+use super::{
+    handlers::Scope,
+    logins::{origin, page_host, suggested_title, target_vault},
+};
 use crate::{
     items::{self, ItemDraft},
     secret_patterns,
@@ -29,32 +32,33 @@ fn recognize(text: &str) -> Option<secret_patterns::Found<'_>> {
     (secret.value == text && !SKIPPED.contains(&secret.kind)).then_some(secret)
 }
 
-/// Whether an item (not in the trash) has the secret already.
-async fn saved(app: &AppHandle, secret: &str) -> bool {
+/// Whether an item (not in the trash) of a vault this browser may use has the
+/// secret already.
+async fn saved(app: &AppHandle, scope: &Scope, secret: &str) -> bool {
     let state = app.state::<AppState>();
     let guard = state.session.lock().await;
     let Some(session) = guard.as_ref() else { return false };
-    session.items.iter().filter(|(_, item)| item.overview.trashed_at.is_none()).any(|(id, _)| {
+    session.items.iter().filter(|(_, item)| item.overview.trashed_at.is_none() && scope.allows(&item.vault_id)).any(|(id, _)| {
         items::load_details(&state, session, id).is_ok_and(|(_, details)| details.all_fields().any(|f| f.value.trim() == secret))
     })
 }
 
 /// What the copied text is: its service and kind, or null for anything
 /// else. `exists`: Keyless has it already (only known when unlocked).
-pub async fn check(app: &AppHandle, text: &str) -> Value {
+pub async fn check(app: &AppHandle, scope: &Scope, text: &str) -> Value {
     let Some(secret) = recognize(text) else { return Value::Null };
-    let exists = saved(app, secret.value).await;
+    let exists = saved(app, scope, secret.value).await;
     json!({ "format": secret.id, "service": secret.service, "kind": secret.kind, "exists": exists })
 }
 
 /// Saves the copied secret as an API credential, noting the page's site.
 /// `label`: what the extension calls it ("Stripe key"), kept as its type.
-pub async fn save(app: &AppHandle, url: &str, text: &str, title: &str, label: &str, vault_id: Option<&str>) -> Result<Value, &'static str> {
+pub async fn save(app: &AppHandle, scope: &Scope, url: &str, text: &str, title: &str, label: &str, vault_id: Option<&str>) -> Result<Value, &'static str> {
     let secret = recognize(text).ok_or("bad_request")?;
-    if saved(app, secret.value).await {
+    if saved(app, scope, secret.value).await {
         return Ok(json!({ "existed": true }));
     }
-    let vault_id = target_vault(app, vault_id).await?;
+    let vault_id = target_vault(app, scope, vault_id).await?;
     let title = match title.trim() {
         "" if !secret.service.is_empty() => format!("{} ({})", secret.service, page_host(url)),
         "" => suggested_title(&page_host(url)),

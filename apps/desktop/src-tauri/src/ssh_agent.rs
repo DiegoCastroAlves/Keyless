@@ -11,6 +11,11 @@
 //! locked, a request asks to unlock it first, and nothing is offered if the
 //! user does not.
 //!
+//! With agent forwarding (`ssh -A`), a server the user is connected to asks
+//! through the user's own `ssh`. OpenSSH (8.9 and later) says so as it opens
+//! the connection (`session-bind@openssh.com`): the window says a server is
+//! asking, and what the user let `ssh` do again is not for it (see `Origin`).
+//!
 //! The socket (`~/.keyless/agent.sock`) is in a directory only the user can
 //! open, and the agent also refuses connections from other users. Keys are
 //! read from the unlocked vault for each request; none are kept after a lock.
@@ -60,8 +65,22 @@ pub struct Request {
     pub purpose: String,
     pub namespace: Option<String>,
     pub user: Option<String>,
+    pub origin: Origin,
     /// The user may let the program do this again until Keyless locks.
     pub can_remember: bool,
+}
+
+/// Where a request comes from.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Origin {
+    /// The program itself, on this computer.
+    Local,
+    /// A server the program is connected to (agent forwarding).
+    Remote,
+    /// Perhaps such a server: the program can forward the agent, and did not
+    /// say (properly) what the connection is for.
+    Unclear,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -238,6 +257,62 @@ fn login_user(data: &[u8]) -> Option<String> {
     rest.is_empty().then(|| String::from_utf8_lossy(user).into_owned())
 }
 
+/// What a connection was bound to, as OpenSSH tells with
+/// `session-bind@openssh.com`: the SSH session it signs in to, or one whose
+/// server gets to use it (forwarding).
+#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Binding {
+    #[default]
+    None,
+    /// To sign in to the session with this id.
+    SignIn(Vec<u8>),
+    /// Something else than one well-formed binding: not to be trusted.
+    Broken,
+    Forwarded,
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+impl Binding {
+    /// Another binding of the same connection: `None` when it could not be
+    /// read or its signature is wrong, or the session's id and whether it is
+    /// for forwarding. Returns whether to accept it. A connection never goes
+    /// back to being trusted: once forwarded, what comes through it is the
+    /// server's, its own bindings included.
+    fn add(&mut self, bind: Option<(Vec<u8>, bool)>) -> bool {
+        let (next, accepted) = match (&*self, bind) {
+            (_, Some((_, true))) => (Binding::Forwarded, true),
+            (Binding::Forwarded, bind) => (Binding::Forwarded, bind.is_some()),
+            (Binding::None, Some((session, false))) => (Binding::SignIn(session), true),
+            (Binding::SignIn(bound), Some((session, false))) if *bound == session => return true,
+            _ => (Binding::Broken, false),
+        };
+        *self = next;
+        accepted
+    }
+
+    /// Where a request of `program` for `data` comes from.
+    fn origin(&self, program: &str, data: &[u8]) -> Origin {
+        match self {
+            Binding::Forwarded => Origin::Remote,
+            Binding::Broken => Origin::Unclear,
+            // Bound to one session: only a sign-in to that one is its own.
+            Binding::SignIn(session) => {
+                if ssh_string(data).is_some_and(|(id, _)| id == session.as_slice()) { Origin::Local } else { Origin::Unclear }
+            }
+            // An ssh that does not bind: older than 8.9, or connected to the
+            // agent's socket for a server (`ssh -R`).
+            Binding::None => {
+                if FORWARDERS.contains(&program) { Origin::Unclear } else { Origin::Local }
+            }
+        }
+    }
+}
+
+/// Programs that can let a server use the agent.
+#[cfg_attr(not(unix), allow(dead_code))]
+const FORWARDERS: [&str; 6] = ["ssh", "sshd", "sshd-session", "dbclient", "plink", "putty"];
+
 #[cfg_attr(not(unix), allow(dead_code))]
 /// Asks the user, one request at a time.
 async fn approve(app: &AppHandle, mut request: Request) -> Answer {
@@ -269,7 +344,7 @@ fn show(app: &AppHandle) -> tauri::Result<()> {
     // Shown by `ready` once its page has rendered.
     WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .title("Keyless")
-        .inner_size(420.0, 320.0)
+        .inner_size(420.0, 380.0)
         .resizable(false)
         .minimizable(false)
         .maximizable(false)
@@ -351,7 +426,10 @@ mod unix {
     use ssh_agent_lib::{
         agent::{Agent, Session, listen},
         error::AgentError,
-        proto::{Identity, PublicCredential, SignRequest},
+        proto::{
+            Extension, Identity, PublicCredential, SignRequest,
+            extension::{MessageExtension, SessionBind},
+        },
     };
     use ssh_key::{HashAlg, Signature, public::KeyData};
     use tauri::AppHandle;
@@ -390,7 +468,7 @@ mod unix {
             let cred = socket.peer_cred().ok();
             // SAFETY: getuid has no preconditions and cannot fail.
             let own = cred.is_some_and(|c| c.uid() == unsafe { libc::getuid() });
-            Connection { app: self.app.clone(), own, pid: cred.and_then(|c| c.pid()) }
+            Connection { app: self.app.clone(), own, pid: cred.and_then(|c| c.pid()), binding: Binding::None }
         }
     }
 
@@ -399,6 +477,18 @@ mod unix {
         /// The client runs as this user.
         own: bool,
         pid: Option<i32>,
+        binding: Binding,
+    }
+
+    /// The session's id and whether the connection is for forwarding, from a
+    /// `session-bind` that is well-formed and signed by the server's key.
+    pub(super) fn read_bind(extension: &Extension) -> Option<(Vec<u8>, bool)> {
+        let bind = extension.parse_message::<SessionBind>().ok()??;
+        // Forwarding only makes a connection less trusted: no need to check.
+        if !bind.is_forwarding && (bind.session_id.is_empty() || bind.verify_signature().is_err()) {
+            return None;
+        }
+        Some((bind.session_id, bind.is_forwarding))
     }
 
     #[ssh_agent_lib::async_trait]
@@ -424,6 +514,7 @@ mod unix {
             };
             let (program, parent) = program(self.pid);
             let purpose = purpose(&request.data);
+            let origin = self.binding.origin(&program, &request.data);
             let ask = Request {
                 id: 0,
                 program,
@@ -433,12 +524,22 @@ mod unix {
                 purpose: purpose.kind.into(),
                 namespace: purpose.namespace,
                 user: purpose.user,
-                can_remember: matches!(purpose.kind, "login" | "git"),
+                origin,
+                // What a server asks for is asked every time.
+                can_remember: origin == Origin::Local && matches!(purpose.kind, "login" | "git"),
             };
             if approve(&self.app, ask).await == Answer::Deny {
                 return Err(AgentError::Failure);
             }
             crate::ssh_keys::sign(&key, &request.data, request.flags).map_err(|e| AgentError::other(std::io::Error::other(e.to_string())))
+        }
+
+        /// What the connection is for (see `Binding`); the only extension.
+        async fn extension(&mut self, extension: Extension) -> Result<Option<Extension>, AgentError> {
+            if extension.name == SessionBind::NAME && self.binding.add(read_bind(&extension)) {
+                return Ok(None);
+            }
+            Err(AgentError::Failure)
         }
     }
 }
@@ -488,5 +589,85 @@ mod tests {
         put(&mut file, b"file");
         assert_eq!(purpose(&file), Purpose { kind: "sign", namespace: Some("file".into()), user: None });
         assert_eq!(purpose(b"SSHSIG\x00\x00\xff"), Purpose { kind: "sign", namespace: None, user: None });
+    }
+
+    /// What OpenSSH 10.6 sent its agent (throwaway keys): as it signs in, and
+    /// as the server asks through the same `ssh -A`.
+    #[cfg(unix)]
+    const SIGN_IN: &[&str] = &[
+        "000000330000000b7373682d656432353531390000002033efe17a6b4a3f95d6a9f3daffbf4bb44f9071e2809e8ac41316f58a962a052c0000002097",
+        "f7c55da9574c32f331fd0b25473d43d85ce42476586164004f259f437f17f7000000530000000b7373682d65643235353139000000402c8413a1dd3a",
+        "73226d1b0d7486169c223c004e3efcfd565e6dbced4ddc52fea0a5040778ac2831ccfa535f48327c513c52ade9333dee7125d1d688288917f40800",
+    ];
+    #[cfg(unix)]
+    const FORWARDING: &[&str] = &[
+        "000000330000000b7373682d656432353531390000002033efe17a6b4a3f95d6a9f3daffbf4bb44f9071e2809e8ac41316f58a962a052c0000002097",
+        "f7c55da9574c32f331fd0b25473d43d85ce42476586164004f259f437f17f7000000530000000b7373682d65643235353139000000402c8413a1dd3a",
+        "73226d1b0d7486169c223c004e3efcfd565e6dbced4ddc52fea0a5040778ac2831ccfa535f48327c513c52ade9333dee7125d1d688288917f40801",
+    ];
+
+    #[cfg(unix)]
+    fn bind_message(details: Vec<u8>) -> ssh_agent_lib::proto::Extension {
+        ssh_agent_lib::proto::Extension { name: "session-bind@openssh.com".into(), details: details.into() }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_binds_are_read_and_checked() {
+        let bytes = |parts: &[&str]| hex::decode(parts.concat()).unwrap();
+        let (session, forwarding) = unix::read_bind(&bind_message(bytes(SIGN_IN))).unwrap();
+        assert!(!forwarding && session.len() == 32);
+        assert_eq!(unix::read_bind(&bind_message(bytes(FORWARDING))), Some((session.clone(), true)));
+        // Another session than the one the server signed.
+        let mut wrong = bytes(SIGN_IN);
+        let at = wrong.windows(32).position(|w| w == session).unwrap();
+        wrong[at] ^= 1;
+        assert_eq!(unix::read_bind(&bind_message(wrong)), None);
+        // Cut short, empty, or something else.
+        let cut = bytes(SIGN_IN);
+        assert_eq!(unix::read_bind(&bind_message(cut[..cut.len() - 1].to_vec())), None);
+        assert_eq!(unix::read_bind(&bind_message(Vec::new())), None);
+        assert_eq!(unix::read_bind(&ssh_agent_lib::proto::Extension { name: "query".into(), details: bytes(SIGN_IN).into() }), None);
+    }
+
+    #[test]
+    fn what_a_server_asks_for_is_not_the_programs() {
+        let (own, other) = (vec![7; 32], vec![8; 32]);
+        let login = sign_in("publickey", false);
+        let bound = |binds: &[Option<(Vec<u8>, bool)>]| {
+            let mut binding = Binding::default();
+            let accepted: Vec<bool> = binds.iter().map(|bind| binding.add(bind.clone())).collect();
+            (binding, accepted)
+        };
+
+        // The user's own sign-in (its data starts with the session's id).
+        let (binding, accepted) = bound(&[Some((own.clone(), false)), Some((own.clone(), false))]);
+        assert_eq!(accepted, [true, true]);
+        assert_eq!(binding.origin("ssh", &login), Origin::Local);
+        // Anything else through that connection is not.
+        assert_eq!(bound(&[Some((other.clone(), false))]).0.origin("ssh", &login), Origin::Unclear);
+        assert_eq!(binding.origin("ssh", b"SSHSIG"), Origin::Unclear);
+
+        // Forwarded: the server's ssh then binds the connection to its own
+        // sign-in, which changes nothing.
+        let (binding, accepted) = bound(&[Some((other.clone(), true)), Some((own.clone(), false))]);
+        assert_eq!(accepted, [true, true]);
+        assert_eq!(binding.origin("ssh", &login), Origin::Remote);
+        assert_eq!(bound(&[Some((own.clone(), false)), Some((own.clone(), true))]).0.origin("ssh", &login), Origin::Remote);
+        assert_eq!(bound(&[None, Some((other.clone(), true))]).0.origin("ssh", &login), Origin::Remote);
+        let (binding, accepted) = bound(&[Some((other.clone(), true)), None]);
+        assert_eq!((binding, accepted), (Binding::Forwarded, vec![true, false]));
+
+        // Malformed, or bound twice: refused, and not trusted again.
+        for binds in [vec![None], vec![None, Some((own.clone(), false))], vec![Some((own.clone(), false)), Some((other, false))]] {
+            let (binding, accepted) = bound(&binds);
+            assert_eq!(accepted.last(), Some(&false));
+            assert_eq!(binding.origin("ssh", &login), Origin::Unclear);
+        }
+
+        // Not bound: an old ssh may be asking for a server; ssh-keygen (git
+        // commits) and others cannot.
+        assert_eq!(Binding::None.origin("ssh", &login), Origin::Unclear);
+        assert_eq!(Binding::None.origin("ssh-keygen", b"SSHSIG"), Origin::Local);
     }
 }

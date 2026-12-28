@@ -11,6 +11,7 @@ use keyless_core::{
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
+use super::handlers::Scope;
 use crate::{items, state::AppState};
 
 fn label_has(field: &Field, words: &[&str]) -> bool {
@@ -234,8 +235,9 @@ fn typed_name(values: &Value) -> String {
 }
 
 /// Whether Keyless already has this card (the same number) or this
-/// identity (the same email, or the same name and street).
-pub async fn check_typed(app: &AppHandle, kind: &str, values: &Value) -> Result<Value, &'static str> {
+/// identity (the same email, or the same name and street), in the vaults
+/// this browser may use.
+pub async fn check_typed(app: &AppHandle, scope: &Scope, kind: &str, values: &Value) -> Result<Value, &'static str> {
     let state = app.state::<AppState>();
     let guard = state.session.lock().await;
     let session = guard.as_ref().ok_or("locked")?;
@@ -246,7 +248,7 @@ pub async fn check_typed(app: &AppHandle, kind: &str, values: &Value) -> Result<
     };
     for (id, item) in &session.items {
         let o = &item.overview;
-        if o.trashed_at.is_some() {
+        if o.trashed_at.is_some() || !scope.allows(&item.vault_id) {
             continue;
         }
         let Ok((_, details)) = items::load_details(&state, session, id) else { continue };
@@ -279,8 +281,8 @@ fn field(label: &str, kind: FieldKind, value: &str) -> Option<Field> {
 
 /// Saves a card or an identity typed in a form, in `vault_id` (or the
 /// default one), titled `title`.
-pub async fn save_typed(app: &AppHandle, kind: &str, values: &Value, title: &str, vault_id: Option<&str>) -> Result<Value, &'static str> {
-    let vault_id = super::logins::target_vault(app, vault_id).await?;
+pub async fn save_typed(app: &AppHandle, scope: &Scope, kind: &str, values: &Value, title: &str, vault_id: Option<&str>) -> Result<Value, &'static str> {
+    let vault_id = super::logins::target_vault(app, scope, vault_id).await?;
     let (category, fields, default_title) = match kind {
         "card" => {
             let (number, expiry) = typed_card(values).ok_or("bad_request")?;

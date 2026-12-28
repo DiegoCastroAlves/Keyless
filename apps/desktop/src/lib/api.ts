@@ -359,6 +359,9 @@ export interface SshRequest {
   purpose: string;
   namespace: string | null;
   user: string | null;
+  /** The program itself, a server it is connected to (agent forwarding), or
+   * perhaps such a server. */
+  origin: "local" | "remote" | "unclear";
   /** The program may be let do this again until Keyless locks. */
   canRemember: boolean;
 }
