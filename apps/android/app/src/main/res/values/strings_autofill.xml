@@ -75,4 +75,15 @@
     <string name="suggest_use">Use and save</string>
     <string name="suggest_length">This field takes up to %1$d characters.</string>
     <string name="suggest_rules">Made with this site\'s password rules.</string>
+    <string name="choose_fill_title">Choose what to fill</string>
+    <string name="choose_fill_nothing">Keyless has nothing saved for this form.</string>
+    <string name="fill_ask_title">Fill this login in %1$s?</string>
+    <string name="fill_ask_page">%1$s says it shows %2$s, and Keyless cannot check it. The app itself can read what you fill.</string>
+    <string name="fill_ask_insecure">%1$s does not encrypt its connection (http): anyone on the network can see what is sent.</string>
+    <string name="fill_ask_again">This login was already filled here. Fill it again only if you asked for it.</string>
+    <string name="fill_ask_never">Don\'t ask again for %1$s in %2$s</string>
+    <string name="fill">Fill</string>
+    <string name="check_pages_title">Websites in apps</string>
+    <string name="check_pages_status">Filled without asking, because you said so:</string>
+    <string name="check_pages_button">Ask again</string>
 </resources>

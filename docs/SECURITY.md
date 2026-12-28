@@ -229,6 +229,11 @@ Keyless reads one from the screen, the clipboard, a picture or the Kit's
 PDF (in memory), or takes the link opened or pasted, and keeps it only in
 memory until the sign-in.
 
+On a phone any app can also say it opens `keyless:` links. One opened from
+the camera app may then reach it (Android asks which app to use), with the
+Secret Key and not the master password. Reading the code inside Keyless
+avoids it.
+
 ### Changing the Secret Key or the email
 
 - A new Secret Key wraps the same user key with keys derived from the same
@@ -708,29 +713,58 @@ everything the server sends, and the same decryption.
   strong biometric for each use (invalidated when biometrics change) or a
   Keychain item tied to the current biometrics. On Android the master
   password is asked again after the phone restarts.
-- The screens cannot be captured (Android FLAG_SECURE); copied values are
-  marked sensitive and cleared after 90 seconds.
+- The screens and their dialogs cannot be captured (Android FLAG_SECURE), and
+  iOS's app switcher shows a cover instead; copied values are marked
+  sensitive and cleared after 90 seconds. On Android 12 and later no other
+  app's window shows over Keyless's (before it, the buttons that approve a
+  device or fill a login after a question take no touch through one), and no
+  other app can put its screens in Keyless's task.
+- A file shared to Keyless is saved only after the user picks its vault, as
+  any app can open that screen.
 - Autofill (Android) suggests a login only for the app or website it names;
-  while locked it offers to unlock first. It never fills Keyless itself. An
-  app also gets the logins of a website that names it as its own, with its
+  while locked it offers to unlock first. It never fills Keyless itself.
+- The app being filled is not trusted with more than what the user chose. It
+  is told whether suggestions show, so they never depend on what its fields
+  hold (Android's own filter, off here, would let it guess a card number
+  digit by digit). Keyless's answers go through it, so after unlocking the
+  choice is made in Keyless and only that is answered, for the fields Android
+  described to the service (what the app adds later is not read). A
+  suggestion that opens a Keyless screen cannot be changed, serves its own
+  form only, and asks before filling a second time. When Keyless locks with
+  one of those screens open, it asks to unlock again and fills nothing.
+- Any app can say it shows any web page. Only the browsers in Google's list
+  are believed, by their signing certificate (a copy comes with the app and a
+  newer one is fetched daily), and only the fields of the page in focus are
+  filled, not those of other sites' frames in it. In any other app a login of
+  the site it says it shows is filled only after a question naming the app
+  ("Don't ask again" is kept on the phone for that site and that app's
+  certificate, and taken back on the autofill check screen), and what is typed
+  there is saved as the app's. On a page without encryption Keyless asks
+  first, as in the extension.
+- An app also gets the logins of a website that names it as its own, with its
   signing certificate, in its Digital Asset Links
   (`delegate_permission/common.get_login_creds` or `handle_all_urls`). Only
-  the sites the app names in its manifest and those of logins named like
-  the app are asked, so no other site learns about the vault; what they say
+  the sites the app names in its manifest, those of logins named like the
+  app and that of a page it says it shows (when there is a login for it) are
+  asked, so no other site learns about the vault; what they say
   is kept on the phone for a week. Any other login can be chosen for an app
   by hand ("Search Keyless"); they are linked only if the user says so then.
+  A link names the app by its package only, as Android's store and installer
+  keep names unique on a phone: an app installed from elsewhere, under the
+  name of a linked one that is not installed, would get its suggestions.
 - Where there is a password field, autofill also suggests a strong password,
   made on the phone by the Rust generator within the field's length and the
   known rules of the web page's site. It is shown on a Keyless screen that
   cannot be captured, and saved with the login (uploaded) before it is
   filled, so a password the app accepted is never lost.
 - Passkeys (Android 14 and later, Credential Manager): a browser's origin is
-  believed only for Google's list of privileged browsers, checked by
-  signing certificate, and must be the site or a subdomain over https; any
-  other app must be named, with its signing certificate, in the site's
-  Digital Asset Links (`delegate_permission/common.get_login_creds`). New
-  passkeys are kept in the site's login and uploaded before the site gets
-  them.
+  believed only for Google's list of privileged browsers, checked by signing
+  certificate, and must be the site or a subdomain over https; any other app
+  must be named, with its signing certificate, in the site's Digital Asset
+  Links (`delegate_permission/common.get_login_creds`). The client refuses
+  to sign for another site than the one checked, and signs data made by the
+  caller only for a browser. New passkeys are kept in the site's login and
+  uploaded before the site gets them.
 
 ## Updates
 

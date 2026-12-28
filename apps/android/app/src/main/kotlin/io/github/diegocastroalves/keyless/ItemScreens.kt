@@ -46,7 +46,7 @@ private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 internal fun Activity.progressDialog(title: String): Pair<AlertDialog, Progress> {
     val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
     val box = column(20).apply { add(bar) }
-    val dialog = AlertDialog.Builder(this).setTitle(title).setView(box).setCancelable(false).create()
+    val dialog = SecureDialog(this).setTitle(title).setView(box).setCancelable(false).create()
     dialog.show()
     return dialog to { done, total -> runOnUiThread { bar.progress = if (total <= 0) 1000 else (done * 1000 / total).toInt() } }
 }
@@ -124,7 +124,7 @@ private fun MainActivity.versionView(id: String, version: JSONObject, writable: 
     }
     if (writable) {
         panel.add(plainButton(t("itemHistory.restore")) {
-            AlertDialog.Builder(this)
+            SecureDialog(this)
                 .setMessage(t("itemHistory.restoreConfirm"))
                 .setPositiveButton(t("common.restore")) { _, _ ->
                     act({ Keyless.restoreVersion(id, version.getLong("revision")) }) {
@@ -180,7 +180,7 @@ internal fun MainActivity.shareItem(id: String, title: String) {
     }
     val links = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     box.add(links, top = 16)
-    val dialog = AlertDialog.Builder(this)
+    val dialog = SecureDialog(this)
         .setTitle(t("share.title", mapOf("title" to title)))
         .setView(ScrollView(this).apply { addView(box) })
         .setPositiveButton(t("share.create"), null)
@@ -212,7 +212,7 @@ private fun MainActivity.showShareLink(made: JSONObject, recipients: List<String
     box.add(label(t("share.onlyNow", mapOf("date" to dateTime(made.optLong("expiresAt")))), 13f, muted = true))
     if (recipients.isNotEmpty()) box.add(label(t("share.restrictedCreated", mapOf("emails" to recipients.joinToString(", "))), 13f, muted = true), top = 6)
     box.add(label(link, 14f).apply { setTextIsSelectable(true); typeface = Typeface.MONOSPACE }, top = 10)
-    AlertDialog.Builder(this)
+    SecureDialog(this)
         .setTitle(t("share.link"))
         .setView(box)
         .setPositiveButton(t("common.copy")) { _, _ -> copy(t("share.link"), link) }
@@ -299,7 +299,7 @@ internal fun MainActivity.itemActions(id: String, anchor: View) {
         if (writable) {
             add(t("common.restore")) { act({ Keyless.setTrashed(id, false) }) { done(t("item.restored")); redraw() } }
             add(getString(R.string.delete_forever)) {
-                AlertDialog.Builder(this)
+                SecureDialog(this)
                     .setTitle(R.string.delete_forever)
                     .setMessage(getString(R.string.delete_forever_body, title))
                     .setPositiveButton(R.string.delete_forever) { _, _ -> act({ Keyless.deleteForGood(id) }) { redraw() } }
@@ -355,7 +355,7 @@ internal fun MainActivity.passkeyRows(id: String, passkeys: JSONArray?, writable
         val created = passkey.optLong("createdAt")
         if (created > 0) value.addView(label(t("item.passkeyCreated", mapOf("date" to DateFormat.getDateInstance().format(Date(created * 1000)))), 12f, muted = true))
         val delete = iconButton(R.drawable.ic_trash, t("common.delete")) {
-            AlertDialog.Builder(this)
+            SecureDialog(this)
                 .setMessage(t("item.passkeyDeleteConfirm"))
                 .setPositiveButton(t("common.delete")) { _, _ ->
                     act({ Keyless.removePasskey(id, passkey.getString("credentialId")) }) {
@@ -394,7 +394,7 @@ internal fun MainActivity.attachmentsSection(page: LinearLayout, id: String, wri
         actions.addView(iconButton(R.drawable.ic_download, t("item.attachmentSave")) { saveAttachmentAs(id, file) })
         if (writable) {
             actions.addView(iconButton(R.drawable.ic_trash, t("common.delete")) {
-                AlertDialog.Builder(this)
+                SecureDialog(this)
                     .setMessage(t("item.attachmentDeleteConfirm"))
                     .setPositiveButton(t("common.delete")) { _, _ ->
                         act({ Keyless.removeAttachment(id, file.getString("id")) }) {
@@ -606,7 +606,7 @@ class BrandedQrView(context: Context, art: JSONObject, private val maxSide: Int 
 internal fun MainActivity.showQr(title: String, modules: List<String>) {
     val box = column(20)
     box.add(QrView(this, modules))
-    AlertDialog.Builder(this).setTitle(title).setView(box).setPositiveButton(t("common.close"), null).show()
+    SecureDialog(this).setTitle(title).setView(box).setPositiveButton(t("common.close"), null).show()
 }
 
 internal fun MainActivity.showWifiQr(id: String) {
@@ -651,7 +651,7 @@ internal fun MainActivity.showLargeType(value: String) {
             holder.add(label(errorText(e), 13f, muted = true))
         }
     }, width = WRAP)
-    AlertDialog.Builder(this)
+    SecureDialog(this)
         .setView(ScrollView(this).apply { addView(box) })
         .setPositiveButton(t("common.close"), null)
         .show()

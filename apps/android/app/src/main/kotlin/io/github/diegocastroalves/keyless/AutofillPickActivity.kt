@@ -1,14 +1,6 @@
 package io.github.diegocastroalves.keyless
 
-import android.content.Intent
-import android.os.Build
-import android.os.Bundle
 import android.os.Handler
-import android.service.autofill.Dataset
-import android.view.WindowManager
-import android.view.autofill.AutofillId
-import android.view.autofill.AutofillManager
-import android.widget.ScrollView
 import android.widget.Toast
 import kotlin.concurrent.thread
 
@@ -19,37 +11,19 @@ import kotlin.concurrent.thread
  * that it shows by itself next time. Unlocks first when Keyless locked
  * meanwhile.
  */
-class AutofillPickActivity : KeylessActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-        if (Keyless.isUnlocked) {
-            pick()
-            return
-        }
-        setContentView(ScrollView(this).apply { addView(unlockForm(onUnlocked = { pick() }, onSignOut = null)) })
-    }
-
-    private fun pick() {
+class AutofillPickActivity : AutofillActivity() {
+    override fun ready() {
         val packageName = intent.getStringExtra(EXTRA_PACKAGE)
         val domain = intent.getStringExtra(EXTRA_DOMAIN)
-        setContentView(
-            loginPicker(packageName, domain, onPick = { login, link -> fill(login, link, packageName, domain) }, onCancel = {
-                setResult(RESULT_CANCELED)
-                finish()
-            }),
-        )
+        val claimed = intent.getStringExtra(EXTRA_CLAIMED)
+        val warning = when {
+            claimed != null && packageName != null -> getString(R.string.fill_ask_page, AppLinks.label(this, packageName) ?: packageName, claimed)
+            domain != null && intent.getBooleanExtra(EXTRA_INSECURE, false) -> getString(R.string.fill_ask_insecure, domain)
+            else -> null
+        }
+        setContentView(loginPicker(packageName, domain, claimed, warning, onPick = { login, link -> fill(login, link, packageName, domain) }, onCancel = { cancel() }))
     }
 
-    private fun ids(name: String): List<AutofillId> =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableArrayListExtra(name, AutofillId::class.java) ?: emptyList()
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableArrayListExtra<AutofillId>(name) ?: emptyList()
-        }
-
-    @Suppress("DEPRECATION")
     private fun fill(login: Summary, link: Boolean, packageName: String?, domain: String?) {
         val item = try {
             Keyless.item(login.id)
@@ -58,16 +32,14 @@ class AutofillPickActivity : KeylessActivity() {
             return
         }
         val values = AutofillResponses.loginValues(item)
-        val dataset = Dataset.Builder()
-        if (!AutofillResponses.fillLogin(dataset, values, ids(EXTRA_USERNAMES), ids(EXTRA_PASSWORDS))) {
+        val fields = AutofillResponses.loginFields(values, ids(EXTRA_USERNAMES), ids(EXTRA_PASSWORDS))
+        if (fields.isEmpty()) {
             Toast.makeText(this, R.string.pick_no_values, Toast.LENGTH_LONG).show()
             return
         }
-        Keyless.touch()
-        setResult(RESULT_OK, Intent().putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, dataset.build()))
+        if (!answer(fields)) return
         values.totp?.let { OneTimeCodes.copy(this, login.title, it) }
         if (link) linkInBackground(login.id, packageName, domain)
-        finish()
     }
 
     companion object {
@@ -77,6 +49,10 @@ class AutofillPickActivity : KeylessActivity() {
         const val EXTRA_PACKAGE = "package"
         /** The web page's domain (null in an app). */
         const val EXTRA_DOMAIN = "domain"
+        /** The domain the app says it shows, not believed (WebPages). */
+        const val EXTRA_CLAIMED = "claimed"
+        /** The page has no encryption. */
+        const val EXTRA_INSECURE = "insecure"
     }
 }
 

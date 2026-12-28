@@ -72,4 +72,15 @@
     <string name="suggest_use">Usar e salvar</string>
     <string name="suggest_length">Este campo aceita até %1$d caracteres.</string>
     <string name="suggest_rules">Feita com as regras de senha deste site.</string>
+    <string name="choose_fill_title">Escolha o que preencher</string>
+    <string name="choose_fill_nothing">O Keyless não tem nada salvo para este formulário.</string>
+    <string name="fill_ask_title">Preencher este login em %1$s?</string>
+    <string name="fill_ask_page">%1$s diz que mostra %2$s, e o Keyless não tem como conferir. O próprio app pode ler o que você preencher.</string>
+    <string name="fill_ask_insecure">%1$s não criptografa a conexão (http): qualquer um na rede pode ver o que é enviado.</string>
+    <string name="fill_ask_again">Este login já foi preenchido aqui. Preencha de novo só se foi você que pediu.</string>
+    <string name="fill_ask_never">Não perguntar mais para %1$s em %2$s</string>
+    <string name="fill">Preencher</string>
+    <string name="check_pages_title">Sites dentro de apps</string>
+    <string name="check_pages_status">Preenchidos sem perguntar, porque você escolheu assim:</string>
+    <string name="check_pages_button">Voltar a perguntar</string>
 </resources>

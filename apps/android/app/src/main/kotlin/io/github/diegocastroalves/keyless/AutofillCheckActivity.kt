@@ -202,6 +202,16 @@ class AutofillCheckActivity : KeylessActivity() {
             section(page, R.string.check_inline_title, null, getString(R.string.check_inline_old), null, keyboardButton)
         }
 
+        // Websites filled in apps without asking (AutofillFillActivity).
+        val pages = WebPages.allowed(this)
+        if (pages.isNotEmpty()) {
+            val list = pages.joinToString("\n") { "${it.domain} · ${AppLinks.label(this, it.packageName) ?: it.packageName}" }
+            section(page, R.string.check_pages_title, null, getString(R.string.check_pages_status), list, listOf(getString(R.string.check_pages_button) to {
+                WebPages.forget(this)
+                render()
+            }))
+        }
+
         // Notifications.
         val allowed = OneTimeCodes.notificationsAllowed(this)
         val notificationSettings = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)

@@ -46,7 +46,7 @@ private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 /** Asks for the master password, then calls `then` with it. */
 internal fun Activity.askMasterPassword(title: String, message: String? = null, then: (String) -> Unit) {
     val input = field(getString(R.string.master_password), TEXT_PASSWORD, autofill = View.AUTOFILL_HINT_PASSWORD)
-    AlertDialog.Builder(this)
+    SecureDialog(this)
         .setTitle(title)
         .setMessage(message)
         .setView(column(20).apply { add(input) })
@@ -101,7 +101,7 @@ internal fun MainActivity.showRecoveryKey() {
             })
             if (has) {
                 actions.add(plainButton(t("recovery.remove")) {
-                    AlertDialog.Builder(this)
+                    SecureDialog(this)
                         .setTitle(t("recovery.removeTitle"))
                         .setMessage(t("recovery.removeBody"))
                         .setPositiveButton(t("recovery.remove")) { _, _ ->
@@ -134,7 +134,7 @@ private fun MainActivity.showNewRecoveryKey(key: String) {
     box.add(copyLine(t("recovery.keyLabel"), key), top = 12)
     val saved = CheckBox(this).apply { text = t("recovery.saved") }
     box.add(saved, top = 12)
-    val dialog = AlertDialog.Builder(this)
+    val dialog = SecureDialog(this)
         .setTitle(t("recovery.createdTitle"))
         .setView(ScrollView(this).apply { addView(box) })
         .setCancelable(false)
@@ -480,7 +480,7 @@ private fun MainActivity.confirmImport(summary: JSONObject) {
         updateChanged.isChecked && changed > 0 -> t("importer.runUpdate", mapOf("count" to work()))
         else -> t("importer.run", mapOf("count" to work()))
     }
-    val confirm = AlertDialog.Builder(this)
+    val confirm = SecureDialog(this)
         .setView(ScrollView(this).apply { addView(box) })
         .setPositiveButton(runLabel()) { _, _ ->
             if (work() == 0) {
@@ -529,7 +529,7 @@ private fun MainActivity.confirmImport(summary: JSONObject) {
                 if (done.optInt("files") > 0) lines.add(t("importer.filesAdded", mapOf("count" to done.optInt("files"))))
                 if (done.optInt("filesFailed") > 0) lines.add(t("importer.filesFailed", mapOf("count" to done.optInt("filesFailed"))))
                 lines.add(t("importer.deleteExport"))
-                AlertDialog.Builder(this).setMessage(lines.joinToString("\n\n")).setPositiveButton(t("common.done")) { _, _ -> showMain() }.show()
+                SecureDialog(this).setMessage(lines.joinToString("\n\n")).setPositiveButton(t("common.done")) { _, _ -> showMain() }.show()
             }
         }
         .setNegativeButton(t("common.cancel")) { _, _ -> thread { Keyless.importCancel() } }
@@ -642,7 +642,7 @@ private fun MainActivity.runExport(format: String, masterPassword: String, passw
                 val lines = mutableListOf(t("importer.exported", mapOf("count" to items)))
                 if (missing > 0) lines.add(t("importer.filesMissing", mapOf("count" to missing)))
                 if (format != "backup") lines.add(t("importer.plainDelete"))
-                AlertDialog.Builder(this).setMessage(lines.joinToString("\n\n")).setPositiveButton(t("common.done"), null).show()
+                SecureDialog(this).setMessage(lines.joinToString("\n\n")).setPositiveButton(t("common.done"), null).show()
             }
         }
     }

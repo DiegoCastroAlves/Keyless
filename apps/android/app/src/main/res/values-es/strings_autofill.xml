@@ -72,4 +72,15 @@
     <string name="suggest_use">Usar y guardar</string>
     <string name="suggest_length">Este campo admite hasta %1$d caracteres.</string>
     <string name="suggest_rules">Creada con las reglas de contraseña de este sitio.</string>
+    <string name="choose_fill_title">Elige qué rellenar</string>
+    <string name="choose_fill_nothing">Keyless no tiene nada guardado para este formulario.</string>
+    <string name="fill_ask_title">¿Rellenar este inicio de sesión en %1$s?</string>
+    <string name="fill_ask_page">%1$s dice que muestra %2$s, y Keyless no puede comprobarlo. La propia aplicación puede leer lo que rellenes.</string>
+    <string name="fill_ask_insecure">%1$s no cifra la conexión (http): cualquiera en la red puede ver lo que se envía.</string>
+    <string name="fill_ask_again">Este inicio de sesión ya se rellenó aquí. Rellénalo de nuevo solo si tú lo pediste.</string>
+    <string name="fill_ask_never">No volver a preguntar para %1$s en %2$s</string>
+    <string name="fill">Rellenar</string>
+    <string name="check_pages_title">Sitios web en aplicaciones</string>
+    <string name="check_pages_status">Se rellenan sin preguntar, porque así lo elegiste:</string>
+    <string name="check_pages_button">Volver a preguntar</string>
 </resources>

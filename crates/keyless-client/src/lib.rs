@@ -964,13 +964,15 @@ impl Client {
     }
 
     /// Signs in with a kept passkey: the assertion for `clientDataJson`, or
-    /// for the `clientDataHash` a browser made (base64url).
+    /// for the `clientDataHash` a browser made (base64url). `rpId` is the site
+    /// the host checked the caller for: another site's passkey is refused.
     fn passkey_get(&self, json: &str) -> Outcome<Value> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct A {
             item_id: String,
             credential_id: String,
+            rp_id: String,
             #[serde(default)]
             client_data_json: Option<String>,
             #[serde(default)]
@@ -981,6 +983,9 @@ impl Client {
         let a: A = args(json)?;
         let (_, _, details) = self.open_item(&a.item_id)?;
         let passkey = details.passkeys.iter().find(|p| p.credential_id == a.credential_id).ok_or(Failure::new("not_found"))?;
+        if !passkey.rp_id.eq_ignore_ascii_case(a.rp_id.trim()) {
+            return Err(Failure::new("passkey_origin"));
+        }
         let assertion = match (&a.client_data_hash, &a.client_data_json) {
             (Some(hash), _) => {
                 let hash = URL_SAFE_NO_PAD.decode(hash.trim_end_matches('=')).map_err(|_| Failure::new("invalid_request"))?;

@@ -1,6 +1,8 @@
 package io.github.diegocastroalves.keyless
 
 import android.app.assist.AssistStructure
+import android.os.Build
+import android.os.Bundle
 import android.text.InputType
 import android.view.View
 import android.view.autofill.AutofillId
@@ -9,6 +11,9 @@ import org.json.JSONObject
 
 /** A field a card or an identity may fill, described for the client (see crates/keyless-client/src/autofill.rs). */
 class FormField(val id: AutofillId, val json: JSONObject)
+
+/** A web page a screen says it shows: its domain and, when told, its scheme. */
+private data class Page(val domain: String, val scheme: String?)
 
 /** The sign-in fields of a screen, its card and address fields, and where it comes from (an app, or a website in a browser). */
 class ParsedFields(val packageName: String) {
@@ -23,8 +28,23 @@ class ParsedFields(val packageName: String) {
 
     /** Whether those fields take digits only (a PIN). */
     var passwordDigits = false
+
+    /** The web page the fields say they are in. Any app can say so: see `believed`. */
     var webDomain: String? = null
     var webScheme: String? = null
+
+    /** Whether the app is believed about the page (WebPages.believed); without a page there is nothing to believe. */
+    var believed = false
+
+    /** Whose form it is: the page's site when the app is believed, the app otherwise. */
+    val site: String? get() = webDomain?.takeIf { believed }
+    val app: String? get() = if (site == null) packageName else null
+
+    /** The site the app says it shows, not believed. */
+    val claimed: String? get() = webDomain?.takeIf { !believed }
+
+    /** A page of `site` without encryption (the extension's rule: a page of the device itself aside). */
+    val insecure: Boolean get() = site != null && webScheme.equals("http", ignoreCase = true) && site !in listOf("localhost", "127.0.0.1", "::1", "[::1]")
 
     /** Every field a card or an identity could fill, and what each asks for ("cardNumber", "city"... or null). */
     val formFields = ArrayList<FormField>()
@@ -51,6 +71,57 @@ class ParsedFields(val packageName: String) {
     val anything: Boolean get() = logins || formIds.isNotEmpty()
 
     fun formJson(): JSONObject = JSONObject().put("fields", JSONArray(formFields.map { it.json }))
+
+    /** For an intent of Keyless's own (immutable): what was read when Android asked, not what the app says later. */
+    fun toBundle(): Bundle = Bundle().apply {
+        putString("package", packageName)
+        putString("domain", webDomain)
+        putString("scheme", webScheme)
+        putParcelableArrayList("usernames", ArrayList(usernames))
+        putParcelableArrayList("passwords", ArrayList(passwords))
+        putParcelableArrayList("newPasswords", ArrayList(newPasswords))
+        putInt("maxLength", passwordMaxLength)
+        putBoolean("digits", passwordDigits)
+        val form = formJson().toString()
+        // An intent holds only so much (a page with many long lists).
+        if (formIds.isEmpty() || form.length > MAX_FORM) return@apply
+        putParcelableArrayList("fields", ArrayList(formFields.map { it.id }))
+        putString("form", form)
+        putStringArray("parts", parts.toTypedArray())
+        putBoolean("cards", cards)
+        putBoolean("identities", identities)
+    }
+
+    companion object {
+        private const val MAX_FORM = 100_000
+
+        fun of(bundle: Bundle): ParsedFields = ParsedFields(bundle.getString("package") ?: "").apply {
+            webDomain = bundle.getString("domain")
+            webScheme = bundle.getString("scheme")
+            usernames.addAll(ids(bundle, "usernames"))
+            passwords.addAll(ids(bundle, "passwords"))
+            newPasswords.addAll(ids(bundle, "newPasswords"))
+            passwordMaxLength = bundle.getInt("maxLength")
+            passwordDigits = bundle.getBoolean("digits")
+            val fields = JSONObject(bundle.getString("form") ?: "{}").optJSONArray("fields") ?: return@apply
+            ids(bundle, "fields").forEachIndexed { i, id -> formFields.add(FormField(id, fields.getJSONObject(i))) }
+            parts = bundle.getStringArray("parts")?.toList() ?: emptyList()
+            cards = bundle.getBoolean("cards")
+            identities = bundle.getBoolean("identities")
+        }
+
+        /** The fields kept under `name`. */
+        fun ids(bundle: Bundle?, name: String): List<AutofillId> {
+            if (bundle == null) return emptyList()
+            bundle.classLoader = AutofillId::class.java.classLoader
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                bundle.getParcelableArrayList(name, AutofillId::class.java) ?: emptyList()
+            } else {
+                @Suppress("DEPRECATION")
+                bundle.getParcelableArrayList<AutofillId>(name) ?: emptyList()
+            }
+        }
+    }
 }
 
 /**
@@ -65,6 +136,10 @@ class ParsedFields(val packageName: String) {
  * "nova"), or by the form's shape when none says: two password fields are
  * a password and its confirmation, and of three, the first is the current
  * one.
+ *
+ * Only the fields of one page are taken, that of the field in focus: a page
+ * holds others' frames (ads, comments), and an app its own fields next to a
+ * page's. A field's page is what the closest view around it says.
  */
 object AutofillParser {
     private enum class Kind { USERNAME, PASSWORD, TEXT, NONE }
@@ -83,11 +158,31 @@ object AutofillParser {
     )
     private val currentWords = listOf("current", "old", "atual", "antiga", "anterior", "actual", "existing")
 
-    fun parse(structure: AssistStructure): ParsedFields {
+    /** The pages of a screen: the first one said, and that of each field. */
+    private class Pages {
+        var first: Page? = null
+        val of = HashMap<AutofillId, Page?>()
+    }
+
+    /**
+     * `browser`: the app is a browser Keyless believes (Origins.isBrowser).
+     * Some tell the page's address next to its fields and not around them
+     * (Android's compatibility mode reads it from the address bar). `focused`:
+     * the field being filled.
+     */
+    fun parse(structure: AssistStructure, browser: Boolean, focused: AutofillId?): ParsedFields {
         val parsed = ParsedFields(structure.activityComponent?.packageName ?: "")
         val order = ArrayList<Pair<AutofillId, Kind>>()
         val passwordFields = HashMap<AutofillId, PasswordField>()
-        for (i in 0 until structure.windowNodeCount) visit(structure.getWindowNodeAt(i).rootViewNode, parsed, order, passwordFields, null)
+        val pages = Pages()
+        for (i in 0 until structure.windowNodeCount) visit(structure.getWindowNodeAt(i).rootViewNode, parsed, order, passwordFields, null, null, pages)
+        val pageOf = { id: AutofillId -> pages.of[id] ?: if (browser) pages.first else null }
+        val asked = focused?.takeIf { it in pages.of } ?: order.firstOrNull { it.second == Kind.PASSWORD }?.first ?: order.firstOrNull()?.first ?: parsed.formFields.firstOrNull()?.id
+        val page = asked?.let(pageOf)
+        parsed.webDomain = page?.domain
+        parsed.webScheme = page?.scheme
+        order.removeAll { pageOf(it.first) != page }
+        parsed.formFields.removeAll { pageOf(it.id) != page }
         classifyForms(parsed)
         val cardFields = if (parsed.cards) {
             parsed.formFields.filterIndexed { i, _ -> parsed.parts.getOrNull(i)?.startsWith("card") == true }.map { it.id }.toSet()
@@ -159,13 +254,14 @@ object AutofillParser {
         order: MutableList<Pair<AutofillId, Kind>>,
         passwordFields: MutableMap<AutofillId, PasswordField>,
         labelBefore: String?,
+        around: Page?,
+        pages: Pages,
     ) {
-        val domain = node.webDomain
-        if (parsed.webDomain == null && !domain.isNullOrBlank()) {
-            parsed.webDomain = domain
-            parsed.webScheme = node.webScheme
-        }
+        val said = node.webDomain?.trim()?.lowercase()
+        val page = if (said.isNullOrEmpty()) around else Page(said, node.webScheme?.lowercase())
+        if (pages.first == null) pages.first = page
         val id = node.autofillId
+        if (id != null) pages.of[id] = page
         if (id != null && node.visibility == View.VISIBLE) {
             if (node.autofillType == View.AUTOFILL_TYPE_TEXT) {
                 val kind = kind(node)
@@ -180,7 +276,7 @@ object AutofillParser {
         var label: String? = null
         for (i in 0 until node.childCount) {
             val child = node.getChildAt(i)
-            visit(child, parsed, order, passwordFields, label)
+            visit(child, parsed, order, passwordFields, label, page, pages)
             label = labelOf(child)
         }
     }

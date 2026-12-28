@@ -352,10 +352,13 @@ fn makes_and_uses_passkeys_for_android() {
     // Signing in, with the hash a browser made.
     let client_data = client_data_json("webauthn.get", b"challenge", "https://example.com", None);
     let hash = URL_SAFE_NO_PAD.encode(Sha256::digest(client_data.as_bytes()));
-    let signed = ok(client.call("passkeyGet", &json!({ "itemId": item["id"], "credentialId": made["credentialId"], "clientDataHash": hash, "userVerified": true }).to_string()));
-    let same = ok(client.call("passkeyGet", &json!({ "itemId": item["id"], "credentialId": made["credentialId"], "clientDataJson": client_data, "userVerified": true }).to_string()));
+    let signed = ok(client.call("passkeyGet", &json!({ "itemId": item["id"], "rpId": "example.com", "credentialId": made["credentialId"], "clientDataHash": hash, "userVerified": true }).to_string()));
+    let same = ok(client.call("passkeyGet", &json!({ "itemId": item["id"], "rpId": "example.com", "credentialId": made["credentialId"], "clientDataJson": client_data, "userVerified": true }).to_string()));
     assert_eq!(signed["authenticatorData"], same["authenticatorData"]);
     assert_eq!(URL_SAFE_NO_PAD.decode(signed["userHandle"].as_str().unwrap()).unwrap(), b"user-1");
+    // Only for the site it was made for.
+    let other = json!({ "itemId": item["id"], "rpId": "example.org", "credentialId": made["credentialId"], "clientDataHash": hash, "userVerified": true });
+    assert_eq!(error(client.call("passkeyGet", &other.to_string())), "passkey_origin");
     // The signature checks out with the public key the site got.
     use p256::{ecdsa::{DerSignature, VerifyingKey, signature::Verifier}, pkcs8::DecodePublicKey};
     let key = VerifyingKey::from_public_key_der(&URL_SAFE_NO_PAD.decode(made["publicKey"].as_str().unwrap()).unwrap()).unwrap();

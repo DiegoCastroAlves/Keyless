@@ -1,6 +1,5 @@
 package io.github.diegocastroalves.keyless
 
-import android.app.AlertDialog
 import android.app.DatePickerDialog
 import android.content.Context
 import android.graphics.Color
@@ -129,7 +128,7 @@ internal fun MainActivity.showEditor(draft: JSONObject) {
     fun leave() {
         val back = { if (isNew) showMain() else showItem(draft.getString("id")) }
         if (draft.toString() == original && removingPasskeys.isEmpty() && removingFiles.isEmpty() && newFiles.isEmpty()) return back()
-        AlertDialog.Builder(this)
+        SecureDialog(this)
             .setTitle(R.string.discard_title)
             .setPositiveButton(R.string.discard) { _, _ -> back() }
             .setNegativeButton(R.string.keep_editing, null)
@@ -504,7 +503,7 @@ private fun MainActivity.readSshKey(ssh: Triple<JSONObject, JSONObject?, JSONObj
                 }
                 (result as? KeylessException)?.key == "ssh_key_passphrase" || (result as? KeylessException)?.key == "ssh_key_wrong_passphrase" -> {
                     val input = field(Labels.t(this, "sshKey.passphrase"), TEXT_PASSWORD, secret = true)
-                    AlertDialog.Builder(this)
+                    SecureDialog(this)
                         .setTitle(Labels.t(this, "sshKey.passphrase"))
                         .setMessage(if ((result as KeylessException).key == "ssh_key_wrong_passphrase") errorText(result) else null)
                         .setView(column(20).apply { add(input) })

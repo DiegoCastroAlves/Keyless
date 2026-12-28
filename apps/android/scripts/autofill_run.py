@@ -19,6 +19,11 @@
   login saved, then the password filled in both fields, and the email
   typed in the form added to that login when Android offers to save; on a
   sign-in form it comes last;
+- hostile apps: one that writes guesses in its own payment form and watches
+  whether suggestions still show, and one that says it shows github.com
+  (its login is filled only after a question that names the app);
+- Keyless locked: it unlocks and what to fill is chosen in Keyless; a
+  suggestion used before asks before filling again;
 - passwords through Credential Manager: one that needs unlocking first,
   another chosen with "Search Keyless" (and linked to the app), and a new
   one saved in Keyless.
@@ -206,9 +211,9 @@ def type_into(package, index, value):
     time.sleep(0.6)
     # Keys typed while autofill's list opens or closes under the field can
     # be lost ("new@example.test" came out as "new@example", and as "n"):
-    # typed a key at a time, and again while the field shows less (the
-    # start of it, or fewer dots in a password field). A field that shows
-    # it otherwise (reformatted) is left as it is.
+    # typed a key at a time, and again while the field shows less (some of
+    # its characters, "nw@example.test", or fewer dots in a password field).
+    # A field that shows it otherwise (reformatted) is left as it is.
     typed = value.replace("%s", " ")
     shown = ""
     for attempt in range(3):
@@ -222,7 +227,8 @@ def type_into(package, index, value):
             time.sleep(0.15)
         time.sleep(0.4)
         shown = field_text(package, index)
-        if shown is None or len(shown) >= len(typed) or not (typed.startswith(shown) or set(shown) == {"•"}):
+        rest = iter(typed)
+        if shown is None or len(shown) >= len(typed) or not (all(key in rest for key in shown) or set(shown) == {"•"}):
             break
     # On a small screen the keyboard covers the next fields.
     hide_keyboard()
@@ -411,9 +417,8 @@ def drive_sheet(done, buttons, seconds=90, typing=None):
     return "timed out on: " + texts()[:300]
 
 
-def main():
-    keyless_apk, form_apk, fixture_path, writes_path = sys.argv[1:5]
-    fixture = json.load(open(fixture_path))
+def sign_in(keyless_apk, form_apk, fixture):
+    """Installs both apps, makes Keyless the autofill service and signs in."""
     password = fixture["masterPassword"].replace(" ", "%s")
     mock("/test/items", {"key": "autofillItems"})
     # Gboard as on a new phone, as the CI's emulator (with its first-run tips).
@@ -447,6 +452,145 @@ def main():
             time.sleep(2)
     record("signs in and syncs the card and the identity", synced, texts())
 
+
+def probe(where):
+    """An app that writes guesses in its own payment form and asks Android
+    whether the suggestions still show learns nothing: a right guess (the
+    card is 4111 1111 1111 1111, its code 123) looks like a wrong one."""
+    start("ProbeActivity", "--es", "number", "4,5,41,42", "--es", "code", "1,2,12,123,124")
+    end = time.time() + 60
+    shown = ""
+    while time.time() < end and "Probe done" not in shown:
+        time.sleep(2)
+        shown = next((t for t, _, _, pkg in screen() if pkg == FORM and t.startswith("Prob")), shown)
+    answers = re.findall(r"(\w+)=(shown|hidden)", shown)
+    offered = [state for guess, state in answers if guess == "empty"]
+    guessed = {state for guess, state in answers if guess != "empty"}
+    record(f"suggests the card to the guessing app {where}", offered == ["shown", "shown"], shown)
+    record(f"a right guess looks like a wrong one {where}", len(answers) == 11 and len(guessed) == 1, shown)
+    hide_keyboard()
+
+
+def page_in_an_app():
+    """An app that says it shows github.com, and is no browser: GitHub's
+    login goes to it only once the user is told which app asks."""
+    question = ["Fill this login in Form test?", FORM, "Form test says it shows github.com", "Don't ask again for github.com in Form test"]
+
+    def choose(step, field=0):
+        # The page's two fields, one over the other, are one node (its middle: between them).
+        found = [(x, y) for t, _, (x, y), pkg in screen() if t == "Page fields" and pkg == FORM]
+        if not record(f"the page in an app shows ({step})", bool(found), texts()):
+            return False
+        x, y = found[0]
+        tap(x, y + (40 if field else -40) * density() // 160)
+        return record(f"suggests the page's login ({step})", wait_tap("octo", other_than=FORM), texts())
+
+    start("ClaimActivity")
+    if choose("asked") and check("asks before filling a page's login in an app", question, 20):
+        tap_text("Cancel", PACKAGE)
+        form_shows("gives the app nothing when the answer is no", "Page is empty", 10)
+    start("ClaimActivity")
+    if choose("allowed") and check("asks again the next time", question, 20):
+        tap_text("Don't ask again for github.com in Form test", PACKAGE)
+        hide_keyboard()
+        scroll_to("Fill")
+        tap_text("Fill", PACKAGE)
+        form_shows("fills the page's login once told to", "Page got octo, password of 15")
+    start("ClaimActivity")
+    if choose("not asked again"):
+        form_shows("fills without asking the site and app the user said", "Page got octo, password of 15")
+    # Another site is still asked about.
+    start("ClaimActivity", "--es", "domain", "https://bank.example")
+    page = [(x, y) for t, _, (x, y), pkg in screen() if t == "Page fields" and pkg == FORM]
+    if page:
+        tap(page[0][0], page[0][1] - 40 * density() // 160)
+        if record("suggests another site's login", wait_tap("client", other_than=FORM), texts()):
+            check("asks about another site", "Fill this login in Form test?", 20)
+            tap_text("Cancel", PACKAGE)
+    # It can be taken back on the check screen.
+    open_check_screen()
+    scroll_to("Ask again")
+    if check("the check screen shows the site allowed in the app", ["Websites in apps", "github.com · Form test"], 10):
+        tap_text("Ask again", PACKAGE)
+        time.sleep(2)
+        record("the check screen takes it back", "github.com · Form test" not in texts(), texts())
+
+
+def lock():
+    # Android may still offer to save what an earlier step left in a form.
+    tap_text("No thanks")
+    adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity")
+    time.sleep(2)
+    # The account is on the main tabs, not on a list opened from them.
+    for _ in range(3):
+        if any(t == "Account" and pkg == PACKAGE for t, _, _, pkg in screen()):
+            break
+        tap_text("Back", PACKAGE)
+        time.sleep(1)
+    # Tapped, or not locked now: the app would show an old lock screen.
+    tapped = wait_tap("Account", PACKAGE, seconds=10)
+    time.sleep(1)
+    tapped = tapped and wait_tap("Lock", PACKAGE, seconds=10)
+    if record("the app is open to be locked", tapped, texts()):
+        check("locks", "Keyless is locked", 20)
+
+
+def unlock_to_fill(password):
+    """Locked: the only suggestion unlocks, and Keyless itself shows what
+    there is for the form."""
+    lock()
+    start("LoginActivity")
+    if pick_from_list("offers to unlock", "Unlock Keyless to fill") and check("asks for the master password", "Keyless is locked", 20):
+        type_into(PACKAGE, 0, password)
+        hide_keyboard()
+        tap_text("Unlock", PACKAGE)
+        if check("shows what to fill in Keyless", ["Choose what to fill", "To fill in Form test.", "tester", "Search Keyless"], 40):
+            tap_text("tester", PACKAGE)
+            if form_shows("fills the login chosen in Keyless", "tester"):
+                hide_keyboard()
+                tap_text("Log in", FORM)
+                time.sleep(4)
+                record("does not offer to save what it filled", "Keyless?" not in texts(), texts())
+    # Keyless unlocked in its own app while the form's screen waits, and
+    # locked while it shows the logins: back there, it follows.
+    lock()
+    start("LoginActivity")
+    if pick_from_list("offers to unlock again", "Unlock Keyless to fill") and check("asks for the master password again", "Keyless is locked", 20):
+        adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity")
+        if check("the app asks for it too", "Keyless is locked", 20):
+            type_into(PACKAGE, 0, password)
+            hide_keyboard()
+            tap_text("Unlock", PACKAGE)
+            check("unlocks in the app", "Account", 40)
+        adb("shell", "am", "start", "-W", "-n", f"{FORM}/.LoginActivity")
+        check("shows what to fill once unlocked elsewhere", "Choose what to fill", 20)
+        lock()
+        adb("shell", "am", "start", "-W", "-n", f"{FORM}/.LoginActivity")
+        if check("hides it once locked elsewhere", "Keyless is locked", 20):
+            type_into(PACKAGE, 0, password)
+            hide_keyboard()
+            tap_text("Unlock", PACKAGE)
+            check("shows it again once unlocked", "Choose what to fill", 40)
+            tap_text("Cancel", PACKAGE)
+    # The same suggestion again (an app can open it by itself): asked first.
+    start("LoginActivity")
+    if pick_from_list("suggests the login once unlocked", "tester") and form_shows("fills it", "tester"):
+        x, y = fields(FORM)[0]
+        tap(x, y)
+        adb("shell", "input", "keyevent", "KEYCODE_MOVE_END", *["KEYCODE_DEL"] * 8)
+        if record("suggests it again in the emptied field", wait_tap("tester", other_than=FORM), texts()):
+            check("asks before filling it again", ["Fill this login in Form test?", "already filled here"], 20)
+            tap_text("Fill", PACKAGE)
+            form_shows("fills it again once told to", "tester")
+    hide_keyboard()
+
+
+def main():
+    keyless_apk, form_apk, fixture_path, writes_path = sys.argv[1:5]
+    fixture = json.load(open(fixture_path))
+    password = fixture["masterPassword"].replace(" ", "%s")
+    sign_in(keyless_apk, form_apk, fixture)
+
     # The autofill check screen (also the gear in Android's autofill settings).
     open_check_screen()
     check("the check screen sees the autofill service", ["Autofill check", "Keyless is the autofill service."], 30)
@@ -478,6 +622,8 @@ def main():
         check_form("fills the card from the chip", ["4111111111111111", "07/31", "TESS TESTER", "•••"], 20)
     hide_keyboard()
 
+    probe("from the keyboard's chips")
+
     # An identity in an address form, from a chip.
     start("AddressActivity")
     check("the address form opens", "Shipping address", 30)
@@ -491,6 +637,9 @@ def main():
     # Back to the list: it tells logins apart by their username.
     tap_text("Show suggestions in the keyboard", PACKAGE)
     check("turns keyboard chips off", "Off: suggestions show in a list under the field.", 10)
+
+    probe("in the list")
+    page_in_an_app()
 
     # A login with a one-time password: filled, and its code copied.
     start("LoginActivity")
@@ -631,12 +780,10 @@ def main():
     record("suggests a strong password last on a sign-in form", first == "tester" and found, " | ".join(listed))
     hide_keyboard()
 
+    unlock_to_fill(password)
+
     # Passwords through Credential Manager, Keyless locked first.
-    adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity")
-    if wait_tap("Account", PACKAGE, seconds=20):
-        time.sleep(1)
-        wait_tap("Lock", PACKAGE, seconds=10)
-        check("locks", "Keyless is locked", 20)
+    lock()
     start("LoginActivity")
     check("the form app is back", "Get password", 30)
     tap_text("Get password", FORM)

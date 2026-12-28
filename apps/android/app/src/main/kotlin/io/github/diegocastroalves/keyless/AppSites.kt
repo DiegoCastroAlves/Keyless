@@ -28,10 +28,11 @@ import java.util.concurrent.TimeUnit
  * instagram.com names com.instagram.android so, and its logins then show
  * in the app too.
  *
- * Only two kinds of sites are asked, so none learns about the rest of the
+ * Only these sites are asked, so none learns about the rest of the
  * vault: those the app names itself (its manifest's `asset_statements`),
  * and the sites of logins named like the app (instagram.com for
- * "Instagram"). What a site says is kept a week (a day when it names no
+ * "Instagram"), or of the page the app says it shows, when there is a login
+ * for it. What a site says is kept a week (a day when it names no
  * app); an answer waits for the network at most `waitMs`, and what comes
  * later serves the next one.
  */
@@ -56,12 +57,13 @@ object AppSites {
      * The logins for an app: those linked to it, then those of the sites
      * naming it. `fingerprints`: the app's certificates (SHA-256, as sites
      * write them), when the caller knows them; the installed app's
-     * otherwise. Keyless must be unlocked; off the main thread.
+     * otherwise. `page`: the site of the page it says it shows, asked too.
+     * Keyless must be unlocked; off the main thread.
      */
-    fun logins(context: Context, packageName: String, fingerprints: Set<String>? = null, waitMs: Long = WAIT_MS): List<Summary> {
+    fun logins(context: Context, packageName: String, fingerprints: Set<String>? = null, waitMs: Long = WAIT_MS, page: String? = null): List<Summary> {
         val linked = Keyless.matches(null, packageName)
         val sites = try {
-            verified(context, packageName, fingerprints ?: fingerprints(context, packageName), waitMs)
+            verified(context, packageName, fingerprints ?: fingerprints(context, packageName), waitMs, page)
         } catch (e: Exception) {
             emptyList()
         }
@@ -69,10 +71,10 @@ object AppSites {
     }
 
     /** The sites, among the app's own and those named like it, that name the app with one of `fingerprints`. */
-    private fun verified(context: Context, packageName: String, fingerprints: Set<String>, waitMs: Long): List<String> {
+    private fun verified(context: Context, packageName: String, fingerprints: Set<String>, waitMs: Long, page: String?): List<String> {
         if (fingerprints.isEmpty()) return emptyList()
         val named = Keyless.sitesNamed(AppLinks.words(AppLinks.label(context, packageName), packageName))
-        val sites = (declared(context, packageName) + named).distinct().take(MAX_SITES)
+        val sites = (listOfNotNull(page?.removePrefix("www.")) + declared(context, packageName) + named).distinct().take(MAX_SITES)
         val deadline = SystemClock.elapsedRealtime() + waitMs
         val answers = sites.map { it to says(context, it) }
         return answers.filter { (_, answer) ->

@@ -3,12 +3,15 @@ package io.github.diegocastroalves.keyless
 import android.content.Context
 import android.content.pm.Signature
 import android.net.Uri
+import android.os.Build
 import android.util.Base64
 import androidx.credentials.provider.CallingAppInfo
 import org.json.JSONArray
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import kotlin.concurrent.thread
 
 /**
  * Who asks for a passkey, and whether it may have one for a site:
@@ -21,11 +24,18 @@ import java.security.MessageDigest
  *   `delegate_permission/common.get_login_creds`), with its signing
  *   certificate. Its origin is then `android:apk-key-hash:<hash>`.
  *
- * Network calls: call off the main thread.
+ * Network calls: call off the main thread (`isBrowser` makes none).
  */
 object Origins {
     private const val ALLOWLIST_URL = "https://www.gstatic.com/gpm-passkeys-privileged-apps/apps.json"
     private const val DAY_MS = 24 * 60 * 60 * 1000L
+    private const val RETRY_MS = 10 * 60 * 1000L
+
+    /** The list as last read, and the certificates of each browser in it. */
+    private class Browsers(val text: String, val signed: Map<String, Set<String>>)
+
+    @Volatile private var browsers: Browsers? = null
+    @Volatile private var refreshedAt = 0L
 
     private fun fetch(url: String): String {
         val connection = URL(url).openConnection() as HttpURLConnection
@@ -50,8 +60,47 @@ object Origins {
             prefs.edit().putString("browser_allowlist", fresh).putLong("browser_allowlist_at", System.currentTimeMillis()).apply()
             fresh
         } catch (e: Exception) {
-            cached ?: throw KeylessException("passkey_origin", "no browser list: ${e.message}")
+            cached ?: shipped(context)
         }
+    }
+
+    /** The list as it was when this version was made. */
+    private fun shipped(context: Context): String = context.resources.openRawResource(R.raw.browsers).bufferedReader().use { it.readText() }
+
+    /**
+     * Whether an installed app is a browser in Google's list, by its
+     * certificate. By the list kept on the phone, or the one that came with
+     * the app; a list older than a day is fetched meanwhile, for next time.
+     */
+    fun isBrowser(context: Context, packageName: String): Boolean {
+        val prefs = context.getSharedPreferences("keyless", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong("browser_allowlist_at", 0) > DAY_MS && now - refreshedAt > RETRY_MS) {
+            refreshedAt = now
+            thread { allowlist(context.applicationContext) }
+        }
+        val kept = prefs.getString("browser_allowlist", null)
+        val read = browsers?.takeIf { it.text == kept || kept == null } ?: try {
+            Browsers(kept ?: "", signers(kept ?: shipped(context)))
+        } catch (e: Exception) {
+            Browsers(kept ?: "", signers(shipped(context)))
+        }.also { browsers = it }
+        val signed = read.signed[packageName] ?: return false
+        return AppSites.fingerprints(context, packageName).any { it in signed }
+    }
+
+    /** Each browser's certificates; those of test systems ("userdebug") count only on one. */
+    private fun signers(list: String): Map<String, Set<String>> {
+        val apps = JSONObject(list).getJSONArray("apps")
+        val signed = HashMap<String, Set<String>>()
+        for (i in 0 until apps.length()) {
+            val info = apps.getJSONObject(i).optJSONObject("info") ?: continue
+            val signatures = info.optJSONArray("signatures") ?: continue
+            signed[info.optString("package_name")] = (0 until signatures.length()).map { signatures.getJSONObject(it) }
+                .filter { it.optString("build") != "userdebug" || Build.TYPE != "user" }
+                .map { it.optString("cert_fingerprint_sha256").uppercase() }.toSet()
+        }
+        return signed
     }
 
     private fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)

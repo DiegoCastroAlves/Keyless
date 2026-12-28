@@ -11,6 +11,9 @@
     <!-- Running until that code leaves the clipboard (ClipboardClearService, 90 seconds). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
+    <!-- No other app's window over Keyless's (KeylessActivity). -->
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+
     <!-- Whether Chrome lets another autofill service fill (the autofill check screen);
          apps' names, for the title of a login saved from them. -->
     <queries>
@@ -24,6 +27,7 @@
         <package android:name="com.chrome.canary" />
     </queries>
 
+    <!-- taskAffinity: another app cannot put its screens in Keyless's task. -->
     <application
         android:name=".KeylessApp"
         android:allowBackup="false"
@@ -32,6 +36,7 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
+        android:taskAffinity=""
         android:theme="@style/Theme.Keyless"
         android:usesCleartextTraffic="${cleartext}">
 

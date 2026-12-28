@@ -13,6 +13,8 @@ import android.graphics.drawable.RippleDrawable
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily
 import android.graphics.fonts.FontStyle
+import android.os.Build
+import android.os.Bundle
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -37,6 +39,12 @@ import org.json.JSONArray
 
 /** Every screen: light or dark as Settings > Theme says, the system's otherwise. */
 abstract class KeylessActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // No other app's window over Keyless's: it could cover what a button does.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(true)
+    }
+
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
         val night = when (base.getSharedPreferences("keyless", Context.MODE_PRIVATE).getString("theme", "system")) {

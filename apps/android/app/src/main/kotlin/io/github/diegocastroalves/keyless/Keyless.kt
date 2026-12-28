@@ -510,9 +510,10 @@ object Keyless {
         return made
     }
 
-    /** A login waiting for Keyless to unlock before it is saved (autofill). */
-    class PendingSave(val domain: String?, val packageName: String?, val title: String, val username: String, val password: String)
+    /** A login typed in another app, to save: of a site, or of the app (`claimed`: the site it only says it shows). */
+    class PendingSave(val domain: String?, val packageName: String?, val title: String, val username: String, val password: String, val claimed: String?)
 
+    /** The one waiting for Keyless to unlock. */
     @Volatile var pendingSave: PendingSave? = null
 
     /** A recovery's new credentials, shown and not sent yet (see AccountData). */
@@ -541,6 +542,7 @@ object Keyless {
         snapshotFile().delete()
         SentinelData.forget(app)
         SiteIcons.clear(app)
+        WebPages.forget(app)
         SecureStore.clear(app)
     }
 

@@ -67,7 +67,7 @@ internal fun MainActivity.showDevices() {
                 } else {
                     panel.add(label(getString(R.string.last_seen, when_(device.optString("last_seen_at"))) + " · " + getString(R.string.since, when_(device.optString("created_at"))), 12f, muted = true), top = 4)
                     panel.add(plainButton(getString(R.string.sign_out_device)) {
-                        AlertDialog.Builder(this)
+                        SecureDialog(this)
                             .setTitle(getString(R.string.sign_out_device_title, name))
                             .setMessage(R.string.sign_out_device_body)
                             .setPositiveButton(R.string.sign_out_device) { _, _ ->
@@ -153,14 +153,7 @@ private fun MainActivity.showQrApproval(link: String, request: JSONObject) {
     page.add(device, top = 28)
 
     page.add(label(getString(R.string.qr_approve_body), 15f), top = 28)
-    val warning = row().apply {
-        gravity = android.view.Gravity.TOP
-        background = shape(getColor(R.color.panel), 16f)
-        setPadding(dp(16), dp(14), dp(16), dp(14))
-    }
-    warning.add(icon(R.drawable.ic_alert, hueColor(Hues.amber)), width = ViewGroup.LayoutParams.WRAP_CONTENT)
-    warning.add(label(getString(R.string.qr_approve_warning), 14f, muted = true).apply { setPadding(dp(12), 0, 0, 0) }, width = 0, weight = 1f)
-    page.add(warning, top = 16)
+    page.add(warning(getString(R.string.qr_approve_warning)), top = 16)
 
     var answered = false
     fun answer(work: () -> Unit, message: Int, length: Int) {
@@ -174,7 +167,7 @@ private fun MainActivity.showQrApproval(link: String, request: JSONObject) {
     // The answers stay at the bottom, over what scrolls (a small screen
     // would hide them under the fold).
     val buttons = column(20).apply { setPadding(dp(20), dp(12), dp(20), dp(16)) }
-    buttons.add(primaryButton(getString(R.string.approve)) { answer({ Keyless.approveQrSignIn(link) }, R.string.qr_approved, Toast.LENGTH_LONG) })
+    buttons.add(primaryButton(getString(R.string.approve)) { answer({ Keyless.approveQrSignIn(link) }, R.string.qr_approved, Toast.LENGTH_LONG) }.apply { filterTouchesWhenObscured = true })
     buttons.add(secondaryButton(getString(R.string.deny)) { answer({ Keyless.denyQrSignIn(link) }, R.string.denied, Toast.LENGTH_SHORT) }, top = 10)
     val screen = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     screen.addView(android.widget.ScrollView(this).apply { addView(page) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -206,7 +199,7 @@ private fun MainActivity.reviewDeviceRequest(request: JSONObject, done: () -> Un
     val id = request.getString("id")
     val place = listOf(platformName(request.optString("platform")), request.optString("country"), request.optString("ip"), when_(request.optString("created_at")))
         .filter { it.isNotBlank() && it != "null" }.joinToString(" · ")
-    AlertDialog.Builder(this)
+    SecureDialog(this)
         .setTitle(R.string.approve_title)
         .setMessage(getString(R.string.approve_body) + "\n\n" + place + "\n\n" + getString(R.string.approve_warning))
         .setPositiveButton(R.string.its_me) { _, _ ->
@@ -232,7 +225,7 @@ private fun MainActivity.reviewDeviceRequest(request: JSONObject, done: () -> Un
 
 /** Waits until the new device shows its code, then asks for it. */
 private fun MainActivity.waitForCode(id: String, done: () -> Unit) {
-    val waiting = AlertDialog.Builder(this).setMessage(R.string.approve_waiting).setNegativeButton(R.string.cancel, null).show()
+    val waiting = SecureDialog(this).setMessage(R.string.approve_waiting).setNegativeButton(R.string.cancel, null).show()
     thread {
         val deadline = System.currentTimeMillis() + 10 * 60_000L
         var nonce: String? = null
@@ -273,7 +266,7 @@ private fun MainActivity.askCode(id: String, nonce: String, done: () -> Unit) {
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
     }
     val box = column(20).apply { add(code) }
-    val dialog = AlertDialog.Builder(this)
+    val dialog = SecureDialog(this)
         .setTitle(R.string.approve_type_code)
         .setView(box)
         .setPositiveButton(R.string.approve, null)

@@ -1,82 +1,78 @@
 package io.github.diegocastroalves.keyless
 
-import android.app.Activity
-import android.content.Intent
-import android.os.Build
-import android.os.Bundle
-import android.service.autofill.Dataset
-import android.view.WindowManager
-import android.view.autofill.AutofillId
-import android.view.autofill.AutofillManager
-import android.widget.ScrollView
+import android.widget.CheckBox
+import org.json.JSONObject
+import java.util.Collections
 
 /**
- * A login with a one-time password, chosen in the autofill list: answers
- * with the login to fill and copies the current code, so it is ready to
- * paste on the next screen. It has no screen of its own unless Keyless
- * locked meanwhile and must be unlocked first.
+ * Fills a login chosen in the autofill list, when that takes more than its
+ * values: its one-time code is copied, and the user is asked first when the
+ * login is of a site the app only says it shows (WebPages), when the page is
+ * not encrypted, or when this suggestion was used before (the app keeps the
+ * intent, and could open it again by itself).
  */
-class AutofillFillActivity : KeylessActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-        if (Keyless.isUnlocked) {
-            fill()
-            return
-        }
-        val page = ScrollView(this).apply {
-            setBackgroundColor(themeColor(android.R.attr.colorBackground))
-            addView(unlockForm(onUnlocked = { fill() }, onSignOut = null))
-        }
-        setContentView(page)
-    }
-
-    private fun themeColor(attr: Int): Int {
-        val values = obtainStyledAttributes(intArrayOf(attr))
-        return try {
-            values.getColor(0, 0)
-        } finally {
-            values.recycle()
-        }
-    }
-
-    private fun ids(name: String): List<AutofillId> =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableArrayListExtra(name, AutofillId::class.java) ?: emptyList()
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableArrayListExtra<AutofillId>(name) ?: emptyList()
-        }
-
-    @Suppress("DEPRECATION")
-    private fun fill() {
+class AutofillFillActivity : AutofillActivity() {
+    override fun ready() {
         val id = intent.getStringExtra(EXTRA_ITEM)
         val item = try {
             if (id == null) null else Keyless.item(id)
         } catch (e: Exception) {
             null
-        }
-        if (item == null) {
-            setResult(RESULT_CANCELED)
-            finish()
-            return
-        }
-        Keyless.touch()
+        } ?: return cancel()
+        val question = intent.getStringExtra(EXTRA_ASK) ?: if (intent.identifier in answered) ASK_AGAIN else null
+        if (question == null) fill(item) else ask(item, question)
+    }
+
+    private fun fill(item: JSONObject) {
         val values = AutofillResponses.loginValues(item)
-        val dataset = Dataset.Builder()
-        if (!AutofillResponses.fillLogin(dataset, values, ids(EXTRA_USERNAMES), ids(EXTRA_PASSWORDS))) {
-            setResult(RESULT_CANCELED)
-            finish()
-            return
-        }
-        setResult(RESULT_OK, Intent().putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, dataset.build()))
+        val fields = AutofillResponses.loginFields(values, ids(EXTRA_USERNAMES), ids(EXTRA_PASSWORDS))
+        if (fields.isEmpty()) return cancel()
+        if (!answer(fields)) return
+        intent.identifier?.let { answered.add(it) }
         values.totp?.let { OneTimeCodes.copy(this, item.getJSONObject("overview").optString("title"), it) }
-        finish()
+    }
+
+    private fun ask(item: JSONObject, question: String) {
+        val packageName = intent.getStringExtra(EXTRA_PACKAGE) ?: return cancel()
+        val domain = intent.getStringExtra(EXTRA_DOMAIN)
+        val app = AppLinks.label(this, packageName) ?: packageName
+        val overview = item.getJSONObject("overview")
+        val page = column(20)
+        val target = if (question == ASK_INSECURE && domain != null) domain else app
+        // The app's package too: any app can take a browser's name.
+        page.add(brandHeader(getString(R.string.fill_ask_title, target), if (question == ASK_PAGE) packageName else null))
+        val login = group()
+        login.add(groupRow(loginIcon("login", overview.optString("title"), overview.optJSONArray("urls"), null), overview.optString("title"), AutofillResponses.loginValues(item).username))
+        page.add(login, top = 16)
+        page.add(warning(when (question) {
+            ASK_PAGE -> getString(R.string.fill_ask_page, app, domain)
+            ASK_INSECURE -> getString(R.string.fill_ask_insecure, domain)
+            else -> getString(R.string.fill_ask_again)
+        }), top = 16)
+        val always = if (question != ASK_PAGE || domain == null) null else CheckBox(this).apply { text = getString(R.string.fill_ask_never, domain, app) }
+        if (always != null) page.add(always, top = 12)
+        page.add(primaryButton(getString(R.string.fill)) {
+            if (always?.isChecked == true && domain != null) WebPages.allow(this, packageName, domain)
+            fill(item)
+        }.apply { filterTouchesWhenObscured = true }, top = 16)
+        page.add(plainButton(getString(R.string.cancel)) { cancel() }, top = 4)
+        show(page)
     }
 
     companion object {
         const val EXTRA_ITEM = "item"
         const val EXTRA_USERNAMES = "usernames"
         const val EXTRA_PASSWORDS = "passwords"
+        /** The app asking, and the page it says it shows (if any). */
+        const val EXTRA_PACKAGE = "package"
+        const val EXTRA_DOMAIN = "domain"
+        /** What to ask before filling: ASK_PAGE, ASK_INSECURE, or nothing. */
+        const val EXTRA_ASK = "ask"
+        const val ASK_PAGE = "page"
+        const val ASK_INSECURE = "insecure"
+        private const val ASK_AGAIN = "again"
+
+        /** The suggestions already used (their intents' identifiers), since Keyless started. */
+        private val answered: MutableSet<String> = Collections.synchronizedSet(HashSet())
     }
 }

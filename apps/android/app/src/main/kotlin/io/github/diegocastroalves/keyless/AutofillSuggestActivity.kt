@@ -1,19 +1,10 @@
 package io.github.diegocastroalves.keyless
 
 import android.content.Context
-import android.content.Intent
 import android.graphics.Typeface
-import android.os.Build
-import android.os.Bundle
-import android.service.autofill.Dataset
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
-import android.view.autofill.AutofillId
-import android.view.autofill.AutofillManager
-import android.view.autofill.AutofillValue
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
@@ -29,29 +20,11 @@ import kotlin.concurrent.thread
  * username when one is typed here. Unlocks first when Keyless locked
  * meanwhile.
  */
-class AutofillSuggestActivity : KeylessActivity() {
+class AutofillSuggestActivity : AutofillActivity() {
     private var options = JSONObject()
     private var password = ""
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-        if (Keyless.isUnlocked) {
-            show()
-            return
-        }
-        setContentView(ScrollView(this).apply { addView(unlockForm(onUnlocked = { show() }, onSignOut = null)) })
-    }
-
-    private fun ids(name: String): List<AutofillId> =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableArrayListExtra(name, AutofillId::class.java) ?: emptyList()
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableArrayListExtra<AutofillId>(name) ?: emptyList()
-        }
-
-    private fun show() {
+    override fun ready() {
         val packageName = intent.getStringExtra(EXTRA_PACKAGE)
         val domain = intent.getStringExtra(EXTRA_DOMAIN)
         val maxLength = intent.getIntExtra(EXTRA_MAX_LENGTH, 0)
@@ -180,23 +153,15 @@ class AutofillSuggestActivity : KeylessActivity() {
             }
         }
         page.add(use, top = 12)
-        page.add(plainButton(getString(R.string.cancel)) {
-            setResult(RESULT_CANCELED)
-            finish()
-        }, top = 4)
+        page.add(plainButton(getString(R.string.cancel)) { cancel() }, top = 4)
         suggest()
-        setContentView(ScrollView(this).apply { addView(page) })
+        show(page)
     }
 
-    @Suppress("DEPRECATION")
     private fun fill(username: String, password: String) {
-        val dataset = Dataset.Builder()
-        if (username.isNotEmpty()) ids(EXTRA_USERNAMES).forEach { dataset.setValue(it, AutofillValue.forText(username)) }
-        ids(EXTRA_PASSWORDS).forEach { dataset.setValue(it, AutofillValue.forText(password)) }
-        Keyless.touch()
-        setResult(RESULT_OK, Intent().putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, dataset.build()))
+        val name = if (username.isEmpty()) null else username
+        answer(AutofillResponses.loginFields(AutofillResponses.LoginValues(name, password, null), ids(EXTRA_USERNAMES), ids(EXTRA_PASSWORDS)))
         Toast.makeText(this, R.string.saved, Toast.LENGTH_SHORT).show()
-        finish()
     }
 
     companion object {

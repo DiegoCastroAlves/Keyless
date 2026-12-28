@@ -1,6 +1,5 @@
 package io.github.diegocastroalves.keyless
 
-import android.app.AlertDialog
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.view.View
@@ -394,7 +393,7 @@ private fun MainActivity.showSentinelAlert(alert: String, key: String, report: J
         }
         if (Keyless.canWrite(item.vaultId)) {
             actions.add(plainButton(st("ignoreShort")) {
-                AlertDialog.Builder(this)
+                SecureDialog(this)
                     .setTitle(st("ignore"))
                     .setMessage(item.title)
                     .setPositiveButton(st("ignoreShort")) { _, _ ->

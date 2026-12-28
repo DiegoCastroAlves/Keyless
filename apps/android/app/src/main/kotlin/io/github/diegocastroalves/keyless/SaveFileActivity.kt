@@ -1,7 +1,5 @@
 package io.github.diegocastroalves.keyless
 
-import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -50,21 +48,11 @@ class SaveFileActivity : KeylessActivity() {
     private fun chooseVault(uri: Uri) {
         setContentView(FrameLayout(this))
         val vaults = Keyless.writableVaults()
-        when {
-            vaults.isEmpty() -> {
-                Toast.makeText(this, R.string.err_vault_read_only, Toast.LENGTH_LONG).show()
-                finish()
-            }
-            vaults.size == 1 -> save(uri, vaults[0].getString("id"))
-            else -> AlertDialog.Builder(this)
-                .setTitle(R.string.vault)
-                .setItems(vaults.map { it.optString("name") }.toTypedArray()) { _, which -> save(uri, vaults[which].getString("id")) }
-                .setOnCancelListener { finish() }
-                .show()
+        if (vaults.isEmpty()) {
+            Toast.makeText(this, R.string.err_vault_read_only, Toast.LENGTH_LONG).show()
+            finish()
+            return
         }
-    }
-
-    private fun save(uri: Uri, vaultId: String) {
         val (name, size) = try {
             fileInfo(uri)
         } catch (e: Exception) {
@@ -72,6 +60,16 @@ class SaveFileActivity : KeylessActivity() {
             finish()
             return
         }
+        // Asked with one vault too: any app can open this screen with a file.
+        SecureDialog(this)
+            .setTitle(getString(R.string.save_file_title, name))
+            .setItems(vaults.map { it.optString("name") }.toTypedArray()) { _, which -> save(uri, name, size, vaults[which].getString("id")) }
+            .setNegativeButton(R.string.cancel) { _, _ -> finish() }
+            .setOnCancelListener { finish() }
+            .show()
+    }
+
+    private fun save(uri: Uri, name: String, size: Long, vaultId: String) {
         val (dialog, progress) = progressDialog(getString(R.string.save_in_keyless))
         thread {
             val failure = try {

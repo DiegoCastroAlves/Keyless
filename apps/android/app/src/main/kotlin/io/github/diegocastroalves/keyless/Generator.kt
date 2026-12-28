@@ -148,7 +148,7 @@ fun Activity.showGenerator(onUse: ((String) -> Unit)?, copy: (String) -> Unit) {
     renderSettings()
     generate()
 
-    val dialog = AlertDialog.Builder(this)
+    val dialog = SecureDialog(this)
         .setTitle(R.string.generator)
         .setView(ScrollView(this).apply { addView(page) })
         .setNeutralButton(R.string.regenerate, null)

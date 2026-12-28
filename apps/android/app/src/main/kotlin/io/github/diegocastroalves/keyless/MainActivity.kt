@@ -1,16 +1,11 @@
 package io.github.diegocastroalves.keyless
 
-import android.app.Activity
-import android.content.ClipData
-import android.content.ClipDescription
-import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.PersistableBundle
 import android.os.SystemClock
 import android.text.Editable
 import android.text.TextWatcher
@@ -19,13 +14,10 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.autofill.AutofillManager
 import android.widget.BaseAdapter
 import android.widget.Button
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.PopupMenu
@@ -183,6 +175,8 @@ class MainActivity : KeylessActivity() {
     override fun onResume() {
         super.onResume()
         if (screen !in AUTH_SCREENS && !Keyless.isUnlocked) route()
+        // Unlocked meanwhile to fill another app: not shown as locked while it is open.
+        else if (screen == "unlock" && Keyless.isUnlocked) showMain()
         // Back from Android's settings (autofill, passkeys): the steps done since.
         else if (screen == "setup") showSetup()
         // Back in the app: what changed elsewhere meanwhile.
@@ -885,7 +879,7 @@ class MainActivity : KeylessActivity() {
         )
         val names = choices.map { (by, _, order) -> Labels.t(this, "list.sort.$by") + " · " + Labels.t(this, order) }.toTypedArray()
         val current = choices.indexOfFirst { it.first == prefs.getString("sort_by", "title") && it.second == prefs.getBoolean("sort_reverse", false) }
-        android.app.AlertDialog.Builder(this)
+        SecureDialog(this)
             .setTitle(Labels.t(this, "list.sort.title"))
             .setSingleChoiceItems(names, current) { dialog, which ->
                 prefs.edit().putString("sort_by", choices[which].first).putBoolean("sort_reverse", choices[which].second).apply()
@@ -919,7 +913,7 @@ class MainActivity : KeylessActivity() {
         }
         val passkeys = Switch(this).apply { text = Labels.t(this@MainActivity, "filters.passkey"); isChecked = passkeyFilter }
         box.add(passkeys, top = 12)
-        android.app.AlertDialog.Builder(this)
+        SecureDialog(this)
             .setTitle(Labels.t(this, "filters.title"))
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton(Labels.t(this, "common.done")) { _, _ ->
@@ -1199,7 +1193,7 @@ class MainActivity : KeylessActivity() {
                     act({ Keyless.setTrashed(id, false) }) { showItem(id) }
                 }, width = ViewGroup.LayoutParams.WRAP_CONTENT)
                 actions.add(plainButton(getString(R.string.delete_forever)) {
-                    android.app.AlertDialog.Builder(this)
+                    SecureDialog(this)
                         .setTitle(R.string.delete_forever)
                         .setMessage(getString(R.string.delete_forever_body, title))
                         .setPositiveButton(R.string.delete_forever) { _, _ -> act({ Keyless.deleteForGood(id) }) { showMain() } }
@@ -1402,26 +1396,13 @@ class MainActivity : KeylessActivity() {
 
     internal fun copy(name: String, value: String) {
         if (value.isEmpty()) return
-        val clipboard = getSystemService(ClipboardManager::class.java) ?: return
-        val clip = ClipData.newPlainText(CLIP_LABEL, value)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
-        }
-        clipboard.setPrimaryClip(clip)
+        SecretClipboard.copy(this, value)
         Toast.makeText(this, getString(R.string.copied, name), Toast.LENGTH_SHORT).show()
-        handler.postDelayed({
-            try {
-                if (clipboard.primaryClipDescription?.label == CLIP_LABEL) clipboard.clearPrimaryClip()
-            } catch (e: Exception) {
-                // Not readable in the background.
-            }
-        }, 90_000)
     }
 
     // ----- settings -----------------------------------------------------------------------
 
     companion object {
-        const val CLIP_LABEL = "keyless"
         private const val SCAN_QR = 10
 
         /** The screens shown signed out or locked. */

@@ -1,6 +1,5 @@
 package io.github.diegocastroalves.keyless
 
-import android.app.Activity
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -25,6 +24,7 @@ import androidx.credentials.provider.CallingAppInfo
 import androidx.credentials.provider.CreateEntry
 import androidx.credentials.provider.PasswordCredentialEntry
 import androidx.credentials.provider.PendingIntentHandler
+import java.util.UUID
 import kotlin.concurrent.thread
 
 /**
@@ -38,6 +38,16 @@ import kotlin.concurrent.thread
 object CredentialPasswords {
     /** Where the caller signs in: a website's host (a trusted browser's page), or its package name. Network: off the main thread. */
     class Caller(val domain: String?, val packageName: String?)
+
+    /**
+     * Opens a screen of Keyless's for an entry: each its own (an earlier
+     * one would open what a later request asked for), and changeable, as
+     * Android adds the request to it.
+     */
+    fun answerer(context: Context, intent: Intent): PendingIntent {
+        intent.identifier = UUID.randomUUID().toString()
+        return PendingIntent.getActivity(context, 2000, intent, PendingIntent.FLAG_MUTABLE)
+    }
 
     fun caller(context: Context, info: CallingAppInfo): Caller {
         val origin = Origins.browserOrigin(context, info)
@@ -59,14 +69,13 @@ object CredentialPasswords {
         } catch (e: Exception) {
             return
         }
-        var code = 5000
         for (option in options) {
             for (login in logins.take(10)) {
                 if (login.subtitle.isEmpty()) continue
                 val intent = Intent(context, PasswordCredentialActivity::class.java)
                     .setAction(PasswordCredentialActivity.ACTION_GET)
                     .putExtra(PasswordCredentialActivity.EXTRA_ITEM, login.id)
-                val pending = PendingIntent.getActivity(context, code++, intent, PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                val pending = CredentialPasswords.answerer(context, intent)
                 builder.addCredentialEntry(PasswordCredentialEntry.Builder(context, login.subtitle, pending, option).setDisplayName(login.title).build())
             }
         }
@@ -77,14 +86,14 @@ object CredentialPasswords {
         val info = request.callingAppInfo ?: return
         if (request.beginGetCredentialOptions.none { it is BeginGetPasswordOption } || info.packageName == context.packageName) return
         val intent = Intent(context, PasswordCredentialActivity::class.java).setAction(PasswordCredentialActivity.ACTION_PICK)
-        val pending = PendingIntent.getActivity(context, 2004, intent, PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val pending = CredentialPasswords.answerer(context, intent)
         builder.addAction(Action(context.getString(R.string.autofill_pick), pending))
     }
 
     /** The entry offering to save a new password in Keyless. */
     fun createEntry(context: Context): CreateEntry {
         val intent = Intent(context, PasswordCredentialActivity::class.java).setAction(PasswordCredentialActivity.ACTION_CREATE)
-        val pending = PendingIntent.getActivity(context, 2003, intent, PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val pending = CredentialPasswords.answerer(context, intent)
         return CreateEntry.Builder(Keyless.email.ifEmpty { context.getString(R.string.app_name) }, pending).build()
     }
 }

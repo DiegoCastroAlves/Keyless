@@ -1,7 +1,6 @@
 package io.github.diegocastroalves.keyless
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.os.CancellationSignal
 import android.util.Base64
 import android.view.ViewGroup
@@ -222,7 +221,7 @@ internal fun MainActivity.signInPasskeysSection(page: LinearLayout) {
             setSingleLine(true)
             setText(android.os.Build.MODEL)
         }
-        AlertDialog.Builder(this)
+        SecureDialog(this)
             .setTitle(R.string.add_passkey)
             .setView(column(20).apply { add(name) })
             .setPositiveButton(R.string.add_passkey) { _, _ -> createSignInPasskey(name.text.toString().trim()) { load() } }

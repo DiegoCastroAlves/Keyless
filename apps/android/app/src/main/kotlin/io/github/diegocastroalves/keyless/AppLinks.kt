@@ -1,7 +1,6 @@
 package io.github.diegocastroalves.keyless
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Drawable
@@ -159,7 +158,7 @@ internal fun Context.pickApp(loginWords: Set<String>, exclude: Set<String>, onPi
         add(search)
         add(scroll, top = 8)
     }
-    val dialog = AlertDialog.Builder(this)
+    val dialog = SecureDialog(this)
         .setTitle(R.string.link_app)
         .setView(content)
         .setNegativeButton(R.string.cancel, null)
@@ -202,12 +201,13 @@ internal fun Context.pickApp(loginWords: Set<String>, exclude: Set<String>, onPi
  * Choosing a login for an app (or a site) that has none of its own: a
  * search over the logins, those fitting the app first. Once chosen, the
  * user says whether to link the app to it, so it shows by itself next time
- * (askLink); `onPick` gets the login and the answer.
+ * (askLink); `onPick` gets the login and the answer. `claimed`: the site an
+ * app says it shows, only to suggest logins; `warning`: said over the list.
  */
-internal fun Activity.loginPicker(packageName: String?, domain: String?, onPick: (Summary, Boolean) -> Unit, onCancel: () -> Unit): View {
+internal fun Activity.loginPicker(packageName: String?, domain: String?, claimed: String? = null, warning: String? = null, onPick: (Summary, Boolean) -> Unit, onCancel: () -> Unit): View {
     val appName = packageName?.let { AppLinks.label(this, it) ?: it }
     val target = appName ?: domain ?: ""
-    val targetWords = if (packageName != null) AppLinks.words(appName, packageName) else AppLinks.words(domain?.let { hostOf(it) })
+    val targetWords = if (packageName != null) AppLinks.words(appName, packageName, claimed?.let { hostOf(it) }) else AppLinks.words(domain?.let { hostOf(it) })
     val logins = Keyless.items.filter { it.category == "login" }
     val fits = logins.associateWith { login -> AppLinks.loginWords(login.title, login.overview.optJSONArray("urls")).count { it in targetWords } }
     val suggested = logins.filter { fits.getValue(it) > 0 }.sortedByDescending { fits.getValue(it) }
@@ -216,6 +216,7 @@ internal fun Activity.loginPicker(packageName: String?, domain: String?, onPick:
 
     val page = column(20)
     page.add(brandHeader(getString(R.string.pick_login_title), if (target.isEmpty()) null else getString(R.string.pick_login_for, target)))
+    if (warning != null) page.add(warning(warning), top = 12)
     val search = searchField(getString(R.string.search_logins))
     page.add(search, top = 12)
     val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -261,7 +262,7 @@ internal fun Activity.loginPicker(packageName: String?, domain: String?, onPick:
  */
 private fun Activity.askLink(title: String, target: String, app: Boolean, fits: Boolean, onAnswer: (Boolean) -> Unit) {
     val buttons = column(0).apply { setPadding(dp(20), dp(12), dp(20), dp(8)) }
-    val dialog = AlertDialog.Builder(this)
+    val dialog = SecureDialog(this)
         .setTitle(getString(if (app) R.string.link_ask_app else R.string.link_ask_site, target, title))
         .setMessage(R.string.link_ask_body)
         .setView(buttons)

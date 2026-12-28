@@ -87,10 +87,13 @@ class PasskeyActivity : KeylessActivity() {
                 val json = JSONObject(option.requestJson)
                 val rpId = json.getString("rpId")
                 val origin = Origins.origin(this, request.callingAppInfo, rpId)
-                val hash = option.clientDataHash
+                // A hash only from a browser: an app gets the data Keyless wrote, with its own origin.
+                val hash = option.clientDataHash?.takeIf { request.callingAppInfo.isOriginPopulated() }
                 val args = JSONObject()
                     .put("itemId", intent.getStringExtra(EXTRA_ITEM))
                     .put("credentialId", intent.getStringExtra(EXTRA_CREDENTIAL))
+                    // The site checked above: a passkey of any other is refused.
+                    .put("rpId", rpId)
                     .put("userVerified", true)
                 var clientData: String? = null
                 if (hash != null) {
@@ -152,7 +155,7 @@ class PasskeyActivity : KeylessActivity() {
                         .put("excludeCredentials", excluded)
                         .put("userVerified", true),
                 )
-                val hash = call.clientDataHash
+                val hash = call.clientDataHash?.takeIf { request.callingAppInfo.isOriginPopulated() }
                 val clientData = if (hash == null) clientData("webauthn.create", json.getString("challenge"), origin, request.callingAppInfo.packageName) else "{}"
                 JSONObject()
                     .put("id", made.getString("credentialId"))

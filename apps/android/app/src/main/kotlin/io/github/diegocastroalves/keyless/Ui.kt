@@ -4,10 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
@@ -21,6 +18,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
@@ -203,6 +201,20 @@ fun Context.panel(): LinearLayout = LinearLayout(this).apply {
     background = shape(getColor(R.color.panel), 16f)
 }
 
+/** A dialog that cannot be captured: it is a window of its own, which does not take FLAG_SECURE from its screen. */
+class SecureDialog(context: Context) : AlertDialog.Builder(context) {
+    override fun create(): AlertDialog = super.create().apply { window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+}
+
+/** Something to know before going on: a panel with an amber sign. */
+fun Context.warning(text: String): LinearLayout = LinearLayout(this).apply {
+    orientation = LinearLayout.HORIZONTAL
+    background = shape(getColor(R.color.panel), 16f)
+    setPadding(dp(16), dp(14), dp(16), dp(14))
+    addView(icon(R.drawable.ic_alert, hueColor(Hues.amber)))
+    addView(label(text, 14f, muted = true).apply { setPadding(dp(12), 0, 0, 0) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+}
+
 /** An error, in the user's language. */
 fun Context.errorText(error: Throwable): String {
     val key = (error as? KeylessException)?.key
@@ -309,7 +321,7 @@ fun Activity.offerBiometric() {
     val prefs = getSharedPreferences("keyless", Context.MODE_PRIVATE)
     if (!biometricAvailable() || SecureStore.biometricEnabled(this) || prefs.getBoolean("biometric_offered", false)) return
     prefs.edit().putBoolean("biometric_offered", true).apply()
-    AlertDialog.Builder(this)
+    SecureDialog(this)
         .setTitle(R.string.biometric_offer_title)
         .setMessage(getString(R.string.biometric_offer_body))
         .setPositiveButton(R.string.biometric_offer_yes) { _, _ -> enableBiometric {} }
@@ -404,7 +416,7 @@ fun Activity.unlockForm(onUnlocked: () -> Unit, onSignOut: (() -> Unit)?): View 
     }
     if (onSignOut != null) {
         form.addCentered(quietButton(getString(R.string.sign_out), R.drawable.ic_log_out) {
-            AlertDialog.Builder(this)
+            SecureDialog(this)
                 .setTitle(R.string.sign_out)
                 .setMessage(R.string.sign_out_body)
                 .setPositiveButton(R.string.sign_out) { _, _ -> onSignOut() }

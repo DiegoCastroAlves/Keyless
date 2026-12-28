@@ -1,6 +1,5 @@
 package io.github.diegocastroalves.keyless
 
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.CancellationSignal
@@ -49,7 +48,7 @@ class KeylessCredentialService : CredentialProviderService() {
             return
         }
         val intent = Intent(this, PasskeyActivity::class.java).setAction(PasskeyActivity.ACTION_CREATE)
-        val pending = PendingIntent.getActivity(this, 2001, intent, PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val pending = CredentialPasswords.answerer(this, intent)
         val entry = CreateEntry.Builder(Keyless.email.ifEmpty { getString(R.string.app_name) }, pending).build()
         callback.onResult(BeginCreateCredentialResponse.Builder().addCreateEntry(entry).build())
     }
@@ -65,7 +64,7 @@ class KeylessCredentialService : CredentialProviderService() {
         }
         if (!Keyless.isUnlocked) {
             val intent = Intent(this, PasskeyActivity::class.java).setAction(PasskeyActivity.ACTION_UNLOCK)
-            val pending = PendingIntent.getActivity(this, 2002, intent, PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val pending = CredentialPasswords.answerer(this, intent)
             callback.onResult(BeginGetCredentialResponse.Builder().addAuthenticationAction(AuthenticationAction(getString(R.string.autofill_unlock), pending)).build())
             return
         }
@@ -88,7 +87,6 @@ class KeylessCredentialService : CredentialProviderService() {
         /** One entry per passkey kept for the requests' sites, and per password of the caller. */
         fun entries(context: Context, request: BeginGetCredentialRequest): BeginGetCredentialResponse {
             val builder = BeginGetCredentialResponse.Builder()
-            var code = 3000
             for (option in request.beginGetCredentialOptions) {
                 if (option !is BeginGetPublicKeyCredentialOption) continue
                 val json = try {
@@ -103,7 +101,7 @@ class KeylessCredentialService : CredentialProviderService() {
                         .setAction(PasskeyActivity.ACTION_GET)
                         .putExtra(PasskeyActivity.EXTRA_ITEM, passkey.getString("itemId"))
                         .putExtra(PasskeyActivity.EXTRA_CREDENTIAL, passkey.getString("credentialId"))
-                    val pending = PendingIntent.getActivity(context, code++, intent, PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                    val pending = CredentialPasswords.answerer(context, intent)
                     val name = passkey.optString("userName").ifEmpty { passkey.optString("title") }
                     builder.addCredentialEntry(
                         PublicKeyCredentialEntry.Builder(context, name, pending, option).setDisplayName(passkey.optString("title")).build(),

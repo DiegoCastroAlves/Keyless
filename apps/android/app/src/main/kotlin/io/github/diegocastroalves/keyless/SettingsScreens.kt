@@ -1,6 +1,5 @@
 package io.github.diegocastroalves.keyless
 
-import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -111,7 +110,7 @@ private fun MainActivity.accountPage(body: LinearLayout) {
 
     val out = group()
     out.add(groupRow(roundIcon(R.drawable.ic_log_out, Hues.red, 36), getString(R.string.sign_out)) {
-        AlertDialog.Builder(this)
+        SecureDialog(this)
             .setTitle(R.string.sign_out)
             .setMessage(R.string.sign_out_body)
             .setPositiveButton(R.string.sign_out) { _, _ -> signOutFromSettings() }
@@ -281,7 +280,7 @@ private fun MainActivity.showLicenses() {
         setPadding(dp(20), dp(12), dp(20), dp(12))
         setTextIsSelectable(true)
     }
-    AlertDialog.Builder(this)
+    SecureDialog(this)
         .setTitle(R.string.about_licenses)
         .setView(ScrollView(this).apply { addView(view) })
         .setPositiveButton(Labels.t(this, "common.close"), null)
