@@ -7,6 +7,31 @@ func copySecret(_ value: String) {
     UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: value]], options: [.expirationDate: Date().addingTimeInterval(90), .localOnly: true])
 }
 
+/// Covers Keyless whenever it is not in front: iOS keeps a picture of the
+/// screen for the app switcher. A window of its own, so that sheets and
+/// alerts are covered too.
+@MainActor
+enum PrivacyCover {
+    private static var window: UIWindow?
+
+    static func show() {
+        guard window == nil, let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+        let cover = UIWindow(windowScene: scene)
+        cover.windowLevel = .alert + 1
+        cover.rootViewController = UIHostingController(rootView: ZStack {
+            Color(uiColor: .systemBackground).ignoresSafeArea()
+            Image(systemName: "lock.fill").font(.system(size: 44)).foregroundStyle(.secondary).accessibilityHidden(true)
+        })
+        cover.isHidden = false
+        window = cover
+    }
+
+    static func hide() {
+        window?.isHidden = true
+        window = nil
+    }
+}
+
 struct RootView: View {
     @EnvironmentObject var vault: Vault
     @Environment(\.scenePhase) private var scenePhase
@@ -21,6 +46,7 @@ struct RootView: View {
         }
         .onOpenURL { url in try? vault.receive(link: url.absoluteString) }
         .onChange(of: scenePhase) { phase in
+            if phase == .active { PrivacyCover.hide() } else { PrivacyCover.show() }
             if phase == .active {
                 vault.checkAutoLock()
                 // Back in the app: what changed elsewhere meanwhile, then signals.
