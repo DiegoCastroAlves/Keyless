@@ -21,8 +21,8 @@ android {
         applicationId = "io.github.diegocastroalves.keyless"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.1.12"
+        versionCode = 5
+        versionName = "0.1.13"
         buildConfigField("String", "SERVER", "\"$server\"")
         buildConfigField("String", "ASSET_LINKS", "\"$assetLinks\"")
         buildConfigField("String", "SENTINEL", "\"$sentinel\"")

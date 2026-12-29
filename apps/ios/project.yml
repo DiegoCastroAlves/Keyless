@@ -14,8 +14,8 @@ targets:
       path: Keyless/Info.plist
       properties:
         CFBundleDisplayName: Keyless
-        CFBundleShortVersionString: "0.1.12"
-        CFBundleVersion: "4"
+        CFBundleShortVersionString: "0.1.13"
+        CFBundleVersion: "5"
         UILaunchScreen: {}
         NSFaceIDUsageDescription: Unlock Keyless with Face ID.
         ITSAppUsesNonExemptEncryption: false
